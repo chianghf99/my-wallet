@@ -6,7 +6,7 @@
 //
 // 執行：node scripts/test-valuation.mjs
 
-import { computePortfolio, buildSnapshotFields, buildExposureTrend, calcDailyChange, calcFuturesRiskMetrics, calcTwr } from '../js/utils/valuation.js';
+import { computePortfolio, buildSnapshotFields, buildExposureTrend, calcDailyChange, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation } from '../js/utils/valuation.js';
 
 // --- 比對基準 ---
 // 原則上逐字對應線上公式，用來確認重構沒有改變計算結果。
@@ -368,6 +368,88 @@ expect('TWR 兩年 +44% → 年化 = +20%', +twrAnnual.annualizedPct.toFixed(2),
 
 // 情境 5：資料不足 2 筆不炸
 expect('TWR 僅 1 筆資料回 valid=false', calcTwr([{ date: '2026-01-01', value: 100 }], []).valid, false);
+
+// --- parseYahooHistory & calcBenchmarkSimulation (v6.0.0 影子大盤模擬 PME) ---
+
+// 解析測試：優先取 adjclose、缺值退回 close、依交易所時區轉日期、同日去重取後者
+const fakeYahooJson = {
+    chart: {
+        result: [{
+            meta: { exchangeTimezoneName: 'Asia/Taipei' },
+            timestamp: [
+                Math.floor(Date.UTC(2026, 0, 2, 1, 0, 0) / 1000),  // 2026-01-02 09:00 CST
+                Math.floor(Date.UTC(2026, 0, 5, 1, 0, 0) / 1000),  // 2026-01-05 09:00 CST
+                Math.floor(Date.UTC(2026, 0, 5, 5, 30, 0) / 1000), // 2026-01-05 13:30 CST（同日更新）
+                Math.floor(Date.UTC(2026, 0, 6, 1, 0, 0) / 1000),  // 2026-01-06 09:00 CST（adjclose=null 退回 close）
+            ],
+            indicators: {
+                adjclose: [{ adjclose: [50, 52, 55, null] }],
+                quote: [{ close: [51, 53, 56, 60] }]
+            }
+        }]
+    }
+};
+const parsedHist = parseYahooHistory(fakeYahooJson);
+expect('parseYahooHistory 解析出 3 個交易日', parsedHist.length, 3);
+expect('parseYahooHistory 優先採用 adjclose', parsedHist[0].price, 50);
+expect('parseYahooHistory 同日取最新一筆', parsedHist[1].price, 55);
+expect('parseYahooHistory adjclose 為 null 時退回 close', parsedHist[2].price, 60);
+
+// 模擬情境 1：無現金流，基準從 100 漲到 120 (+20%)，使用者從 100萬漲到 130萬 (+30%)
+const simBasic = calcBenchmarkSimulation(
+    [
+        { date: '2026-01-02', value: 1000000 },
+        { date: '2026-01-05', value: 1150000 },
+        { date: '2026-01-06', value: 1300000 },
+    ],
+    [],
+    [
+        { date: '2026-01-02', price: 100 },
+        { date: '2026-01-05', price: 110 },
+        { date: '2026-01-06', price: 120 },
+    ]
+);
+expect('PME 無現金流：基準報酬 = +20%', +simBasic.benchmarkReturnPct.toFixed(4), 20);
+expect('PME 無現金流：模擬期末 = 1,200,000', Math.round(simBasic.simEndVal), 1200000);
+expect('PME 無現金流：超額損益 = +100,000', Math.round(simBasic.excessPnl), 100000);
+expect('PME 曲線點數與快照一致', simBasic.simSeries.length, 3);
+
+// 模擬情境 2：週六入金 50萬，順延至週一（2026-01-05，基準價 100→100→120）買入
+// 期初 100萬買 10,000 股（價 100）；週六入金 50萬在週一以價 100 買 5,000 股 → 共 15,000 股
+// 週二價 120 → 模擬期末 180萬，模擬損益 = 180 - 100 - 50 = +30萬
+const simWeekendDeposit = calcBenchmarkSimulation(
+    [
+        { date: '2026-01-02', value: 1000000 },
+        { date: '2026-01-04', value: 1500000 }, // 週日快照已含週六入金
+        { date: '2026-01-06', value: 1900000 },
+    ],
+    [{ date: '2026-01-03', amount: 500000 }], // 週六入金
+    [
+        { date: '2026-01-02', price: 100 },
+        { date: '2026-01-05', price: 100 },
+        { date: '2026-01-06', price: 120 },
+    ]
+);
+expect('PME 假日入金順延次一交易日：模擬期末 = 1,800,000', Math.round(simWeekendDeposit.simEndVal), 1800000);
+expect('PME 假日入金：模擬損益 = +300,000', Math.round(simWeekendDeposit.simPnl), 300000);
+expect('PME 假日入金：超額損益 = +100,000', Math.round(simWeekendDeposit.excessPnl), 100000);
+
+// 模擬情境 3：使用者大賺後提領超過基準總值（depleted=true），仍必須維持 simPnl=0 恆等
+// 期初 100萬，大盤平盤 100→100，使用者翻倍到 200萬後提出 120萬剩 80萬
+const simDepleted = calcBenchmarkSimulation(
+    [
+        { date: '2026-01-02', value: 1000000 },
+        { date: '2026-01-05', value: 800000 },
+    ],
+    [{ date: '2026-01-05', amount: -1200000 }],
+    [
+        { date: '2026-01-02', price: 100 },
+        { date: '2026-01-05', price: 100 },
+    ]
+);
+expect('PME 提領超額時標記 depleted=true', simDepleted.depleted, true);
+expect('PME 提領超額時基準平盤損益仍精確為 0', Math.round(simDepleted.simPnl), 0);
+expect('PME 提領超額時超額損益精確等於使用者實賺 +1,000,000', Math.round(simDepleted.excessPnl), 1000000);
 
 console.log(failures ? `\n❌ ${failures} 項不一致` : '\n全部通過：重構未改變任何計算結果');
 // 在 Node 下以離開碼回報結果；其他 JS 引擎（例如用 jsc 快速跑）則略過

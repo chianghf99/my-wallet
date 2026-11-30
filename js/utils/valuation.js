@@ -450,6 +450,216 @@ export const calcTwr = (series = [], flows = []) => {
     };
 };
 
+/**
+ * 將 Yahoo Finance v8 chart API 的回傳解析為依日期升冪排列的每日還原收盤價序列。
+ * 優先取 `indicators.adjclose[0].adjclose`（自動還原配息再投入與拆股，對 0050 / VOO 至關重要），
+ * 單日缺值時退回 `indicators.quote[0].close`。
+ *
+ * @param {object} json Yahoo v8 chart JSON
+ * @param {string} [fallbackTz='Asia/Taipei'] 無法取得交易所時區時的預設時區
+ * @returns {Array<{date: string, price: number}>}
+ */
+export const parseYahooHistory = (json, fallbackTz = 'Asia/Taipei') => {
+    const result = json && json.chart && Array.isArray(json.chart.result) ? json.chart.result[0] : null;
+    if (!result || !Array.isArray(result.timestamp)) return [];
+    const tz = (result.meta && result.meta.exchangeTimezoneName) || fallbackTz;
+    const adj = result.indicators && result.indicators.adjclose && result.indicators.adjclose[0] && result.indicators.adjclose[0].adjclose;
+    const close = result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close;
+
+    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const byDate = new Map();
+    for (let i = 0; i < result.timestamp.length; i++) {
+        const ts = result.timestamp[i];
+        if (!isFinite(ts)) continue;
+        const rawAdj = Array.isArray(adj) ? adj[i] : null;
+        const rawClose = Array.isArray(close) ? close[i] : null;
+        const price = (rawAdj !== null && rawAdj !== undefined && isFinite(Number(rawAdj)) && Number(rawAdj) > 0)
+            ? Number(rawAdj)
+            : ((rawClose !== null && rawClose !== undefined && isFinite(Number(rawClose)) && Number(rawClose) > 0) ? Number(rawClose) : null);
+        if (price === null) continue;
+        const ymd = fmt.format(new Date(ts * 1000));
+        byDate.set(ymd, price);
+    }
+    return Array.from(byDate.entries())
+        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+        .map(([date, price]) => ({ date, price }));
+};
+
+const findPriceOnOrBefore = (prices, targetDate, maxForwardFallbackDays = 10) => {
+    if (!prices.length) return null;
+    let lo = 0, hi = prices.length - 1, ans = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (prices[mid].date <= targetDate) { ans = mid; lo = mid + 1; }
+        else hi = mid - 1;
+    }
+    if (ans !== -1) return prices[ans].price;
+    // 若快照起點剛好早於第一筆交易日數天（例如連假起算），允許短距離向後對齊第一筆報價
+    const tMs = parseDateUtcMs(targetDate);
+    const fMs = parseDateUtcMs(prices[0].date);
+    if (tMs !== null && fMs !== null && (fMs - tMs) <= maxForwardFallbackDays * 86400000) {
+        return prices[0].price;
+    }
+    return null;
+};
+
+const findPriceOnOrAfter = (prices, targetDate) => {
+    if (!prices.length) return null;
+    let lo = 0, hi = prices.length - 1, ans = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (prices[mid].date >= targetDate) { ans = mid; hi = mid - 1; }
+        else lo = mid + 1;
+    }
+    if (ans !== -1) return prices[ans].price;
+    return findPriceOnOrBefore(prices, targetDate);
+};
+
+/**
+ * 影子大盤模擬（Public Market Equivalent, PME）：
+ * 假設在期初把相同金額全數買入基準標的（如 0050.TW 或 VOO），且每次外部出入金都於
+ * 同日（遇假日順延至次一交易日）按還原收盤價買入／賣出基準標的，計算期末價值與損益差。
+ *
+ * 若使用者大幅跑贏大盤且大額提領，導致模擬部位賣完仍有剩餘提領需求，
+ * 多出的提領額記為 cashShortfall（不計大盤漲跌）並標記 depleted=true，
+ * 確保 `simPnl = simEndVal - startVal - netFlow` 與 `excessPnl = actualPnl - simPnl` 恆等。
+ *
+ * @param {Array<{date: string, value: number}>} series 依日期升冪排列的每日帳戶快照
+ * @param {Array<{date: string, amount: number}>} flows 外部出入金（正=入金、負=出金）
+ * @param {Array<{date: string, price: number}>} priceHistory 依日期升冪排列的基準每日還原價
+ */
+export const calcBenchmarkSimulation = (series = [], flows = [], priceHistory = []) => {
+    const clean = (series || [])
+        .filter(x => x && typeof x.date === 'string' && isFinite(Number(x.value)))
+        .map(x => ({ date: x.date, value: Number(x.value) }));
+    const prices = (priceHistory || [])
+        .filter(x => x && typeof x.date === 'string' && isFinite(Number(x.price)) && Number(x.price) > 0)
+        .map(x => ({ date: x.date, price: Number(x.price) }))
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+    if (clean.length < 2 || prices.length < 2) {
+        return {
+            valid: false,
+            benchmarkReturnPct: null,
+            annualizedPct: null,
+            simEndVal: null,
+            simPnl: null,
+            actualEndVal: clean.length ? clean[clean.length - 1].value : null,
+            actualPnl: null,
+            excessPnl: null,
+            simSeries: [],
+            netFlow: 0,
+            startPrice: null,
+            endPrice: null,
+            depleted: false,
+            days: 0
+        };
+    }
+
+    const startDate = clean[0].date;
+    const endDate = clean[clean.length - 1].date;
+    const pStart = findPriceOnOrBefore(prices, startDate);
+    const pEnd = findPriceOnOrBefore(prices, endDate);
+    if (!(pStart > 0) || !(pEnd > 0)) {
+        return {
+            valid: false,
+            benchmarkReturnPct: null,
+            annualizedPct: null,
+            simEndVal: null,
+            simPnl: null,
+            actualEndVal: clean[clean.length - 1].value,
+            actualPnl: null,
+            excessPnl: null,
+            simSeries: [],
+            netFlow: 0,
+            startPrice: pStart,
+            endPrice: pEnd,
+            depleted: false,
+            days: 0
+        };
+    }
+
+    const sortedFlows = (flows || [])
+        .filter(f => f && typeof f.date === 'string' && isFinite(Number(f.amount)) && f.date >= startDate && f.date <= endDate)
+        .map(f => ({ date: f.date, amount: Number(f.amount) }))
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+    const startVal = clean[0].value;
+    let shares = startVal > 0 ? startVal / pStart : 0;
+    let cashShortfall = startVal < 0 ? -startVal : 0;
+    let depleted = false;
+    let totalNetFlow = 0;
+
+    const simSeries = [{ date: startDate, value: startVal }];
+
+    for (let i = 1; i < clean.length; i++) {
+        const prev = clean[i - 1];
+        const curr = clean[i];
+        for (const f of sortedFlows) {
+            const inStep = i === 1
+                ? (f.date >= prev.date && f.date <= curr.date)
+                : (f.date > prev.date && f.date <= curr.date);
+            if (!inStep) continue;
+            totalNetFlow += f.amount;
+            const pFlow = findPriceOnOrAfter(prices, f.date) || findPriceOnOrBefore(prices, f.date);
+            if (!(pFlow > 0)) continue;
+
+            if (f.amount > 0) {
+                let rem = f.amount;
+                if (cashShortfall > 0) {
+                    const pay = Math.min(cashShortfall, rem);
+                    cashShortfall -= pay;
+                    rem -= pay;
+                }
+                if (rem > 0) shares += rem / pFlow;
+            } else if (f.amount < 0) {
+                const need = -f.amount;
+                const avail = shares * pFlow;
+                if (need <= avail) {
+                    shares -= need / pFlow;
+                } else {
+                    shares = 0;
+                    cashShortfall += (need - avail);
+                    depleted = true;
+                }
+            }
+        }
+        const pCurr = findPriceOnOrBefore(prices, curr.date) || pEnd;
+        simSeries.push({ date: curr.date, value: shares * pCurr - cashShortfall });
+    }
+
+    const simEndVal = simSeries[simSeries.length - 1].value;
+    const actualEndVal = clean[clean.length - 1].value;
+    const simPnl = simEndVal - startVal - totalNetFlow;
+    const actualPnl = actualEndVal - startVal - totalNetFlow;
+    const excessPnl = actualPnl - simPnl;
+    const benchmarkReturnPct = (pEnd / pStart - 1) * 100;
+
+    const startMs = parseDateUtcMs(startDate);
+    const endMs = parseDateUtcMs(endDate);
+    const days = (startMs !== null && endMs !== null) ? Math.max(0, Math.round((endMs - startMs) / 86400000)) : 0;
+    const annualizedPct = (days >= 365 && pEnd > 0 && pStart > 0)
+        ? (Math.pow(pEnd / pStart, 365 / days) - 1) * 100
+        : null;
+
+    return {
+        valid: true,
+        benchmarkReturnPct,
+        annualizedPct,
+        simEndVal,
+        simPnl,
+        actualEndVal,
+        actualPnl,
+        excessPnl,
+        simSeries,
+        netFlow: totalNetFlow,
+        startPrice: pStart,
+        endPrice: pEnd,
+        depleted,
+        days
+    };
+};
+
 /** 每日快照要寫進 Firestore 的欄位，由 computePortfolio 的結果整理而成 */
 export const buildSnapshotFields = (input) => {
     const p = computePortfolio(input);

@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v5.39.0</title>
+    <title>我的投資組合 | Portfolio v6.0.0</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -759,20 +759,45 @@
                             </div>
                         </div>
 
+                        <!-- v6.0.0: 走勢圖模式切換（總資產走勢 vs 同現金流大盤影子對照） -->
+                        <div class="flex flex-wrap items-center gap-1.5 mb-3">
+                            <button @click="setChartViewMode('networth')"
+                                :class="chartViewMode === 'networth' ? 'bg-gray-800 text-white dark:bg-indigo-600 shadow-sm font-bold' : 'bg-gray-100 dark:bg-gray-700/70 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'"
+                                class="px-2.5 py-1 rounded-full text-xs transition">總資產走勢</button>
+                            <button @click="setChartViewMode('twWithFutures')"
+                                :class="chartViewMode === 'twWithFutures' ? 'bg-amber-600 text-white shadow-sm font-bold' : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40'"
+                                class="px-2.5 py-1 rounded-full text-xs transition">台幣投資 vs 0050</button>
+                            <button @click="setChartViewMode('twOnly')"
+                                :class="chartViewMode === 'twOnly' ? 'bg-blue-600 text-white shadow-sm font-bold' : 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40'"
+                                class="px-2.5 py-1 rounded-full text-xs transition">純台股 vs 0050</button>
+                            <button @click="setChartViewMode('usOnly')"
+                                :class="chartViewMode === 'usOnly' ? 'bg-rose-600 text-white shadow-sm font-bold' : 'bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40'"
+                                class="px-2.5 py-1 rounded-full text-xs transition">美股 vs VOO</button>
+                            <span v-if="benchmarkLoading" class="text-[11px] text-gray-400 ml-auto">
+                                <i class="fa-solid fa-spinner fa-spin mr-1"></i>載入 0050 / VOO 還原股價中...
+                            </span>
+                            <span v-else-if="benchmarkError" class="text-[11px] text-amber-500 ml-auto">{{ benchmarkError }}</span>
+                        </div>
+
                         <div class="h-64 md:h-80 w-full relative"><canvas id="assetChart"></canvas></div>
 
-                        <!-- v5.39.0: 期間投資報酬率（排除房地產，分市場以 TWR 時間加權報酬率計算） -->
+                        <!-- v6.0.0: 期間投資報酬率 (TWR) 與同現金流大盤影子模擬 (0050 / VOO 含息還原) -->
                         <div v-if="chartPnl.twr" class="mt-5 pt-4 border-t border-gray-100 dark:border-gray-700 space-y-3">
                             <div class="flex items-center justify-between flex-wrap gap-2">
                                 <span class="text-xs font-bold text-gray-500 dark:text-gray-400">
-                                    期間投資報酬率 (TWR · 不含房地產)
+                                    期間投資報酬率 (TWR · 不含房地產) vs 同現金流大盤模擬
                                 </span>
-                                <span class="text-[10px] text-gray-400">排除出入金時間點影響，可直接與大盤對照</span>
+                                <span class="text-[10px] text-gray-400">點擊卡片可切換上方對照走勢；大盤採含息＋拆股還原價</span>
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                                <!-- 台幣投資池（台股＋期貨） -->
-                                <div class="p-3 rounded-lg bg-amber-50/50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/30">
-                                    <div class="text-[11px] font-medium text-amber-700 dark:text-amber-300">台幣投資（台股＋期貨）</div>
+                                <!-- 台幣投資池（台股＋期貨） vs 0050 -->
+                                <div @click="setChartViewMode('twWithFutures')"
+                                    :class="chartViewMode === 'twWithFutures' ? 'ring-2 ring-amber-400 dark:ring-amber-500' : 'hover:border-amber-300 dark:hover:border-amber-700'"
+                                    class="p-3 rounded-lg bg-amber-50/50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/30 cursor-pointer transition">
+                                    <div class="flex items-center justify-between gap-1">
+                                        <span class="text-[11px] font-medium text-amber-700 dark:text-amber-300">台幣投資（台股＋期貨）</span>
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-medium">vs 0050</span>
+                                    </div>
                                     <div v-if="chartPnl.twr.twWithFutures.valid" class="mt-1">
                                         <div class="flex items-baseline gap-2 flex-wrap">
                                             <span class="text-lg font-bold" :class="chartPnl.twr.twWithFutures.twrPct >= 0 ? 'text-up' : 'text-down'">
@@ -784,7 +809,7 @@
                                             </span>
                                         </div>
                                         <div class="text-xs mt-0.5 text-gray-500 dark:text-gray-400 flex justify-between">
-                                            <span>投資損益</span>
+                                            <span>實際投資損益</span>
                                             <span v-if="showPrivacy" class="font-medium" :class="getPnlClass(chartPnl.twr.twWithFutures.pnlAmount)">
                                                 {{ chartPnl.twr.twWithFutures.pnlAmount >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.twr.twWithFutures.pnlAmount, 'TWD') }}
                                             </span>
@@ -795,13 +820,47 @@
                                             <span v-if="showPrivacy">{{ chartPnl.twr.twWithFutures.netFlow > 0 ? '+' : '' }}{{ formatCurrency(chartPnl.twr.twWithFutures.netFlow, 'TWD') }}</span>
                                             <span v-else>****</span>
                                         </div>
+                                        <!-- 0050 影子模擬對照 -->
+                                        <div v-if="chartPnl.benchmarks && chartPnl.benchmarks.twWithFutures && chartPnl.benchmarks.twWithFutures.valid"
+                                            class="mt-2 pt-2 border-t border-amber-200/60 dark:border-amber-800/40 space-y-0.5 text-[11px]">
+                                            <div class="flex justify-between text-gray-500 dark:text-gray-400">
+                                                <span>0050 含息報酬</span>
+                                                <span class="font-medium" :class="chartPnl.benchmarks.twWithFutures.benchmarkReturnPct >= 0 ? 'text-up' : 'text-down'">
+                                                    {{ chartPnl.benchmarks.twWithFutures.benchmarkReturnPct >= 0 ? '+' : '' }}{{ chartPnl.benchmarks.twWithFutures.benchmarkReturnPct.toFixed(2) }}%
+                                                </span>
+                                            </div>
+                                            <div class="flex justify-between text-gray-500 dark:text-gray-400">
+                                                <span>同現金流買 0050 損益</span>
+                                                <span v-if="showPrivacy" :class="getPnlClass(chartPnl.benchmarks.twWithFutures.simPnl)">
+                                                    {{ chartPnl.benchmarks.twWithFutures.simPnl >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.benchmarks.twWithFutures.simPnl, 'TWD') }}
+                                                </span>
+                                                <span v-else>****</span>
+                                            </div>
+                                            <div class="flex justify-between font-bold pt-0.5">
+                                                <span class="text-gray-600 dark:text-gray-300">
+                                                    {{ chartPnl.benchmarks.twWithFutures.excessPnl >= 0 ? '比買 0050 多賺' : '比買 0050 少賺' }}
+                                                </span>
+                                                <span v-if="showPrivacy" :class="getPnlClass(chartPnl.benchmarks.twWithFutures.excessPnl)">
+                                                    {{ chartPnl.benchmarks.twWithFutures.excessPnl >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.benchmarks.twWithFutures.excessPnl, 'TWD') }}
+                                                </span>
+                                                <span v-else>****</span>
+                                            </div>
+                                            <div v-if="chartPnl.benchmarks.twWithFutures.depleted" class="text-[10px] text-gray-400">
+                                                註：期間提領曾超過模擬 0050 淨值
+                                            </div>
+                                        </div>
                                     </div>
                                     <div v-else class="text-xs text-gray-400 mt-1">區間資料不足</div>
                                 </div>
 
-                                <!-- 純台股帳戶 -->
-                                <div class="p-3 rounded-lg bg-blue-50/50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-900/30">
-                                    <div class="text-[11px] font-medium text-blue-700 dark:text-blue-300">純台股帳戶（不含期貨）</div>
+                                <!-- 純台股帳戶 vs 0050 -->
+                                <div @click="setChartViewMode('twOnly')"
+                                    :class="chartViewMode === 'twOnly' ? 'ring-2 ring-blue-400 dark:ring-blue-500' : 'hover:border-blue-300 dark:hover:border-blue-700'"
+                                    class="p-3 rounded-lg bg-blue-50/50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-900/30 cursor-pointer transition">
+                                    <div class="flex items-center justify-between gap-1">
+                                        <span class="text-[11px] font-medium text-blue-700 dark:text-blue-300">純台股帳戶（不含期貨）</span>
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-medium">vs 0050</span>
+                                    </div>
                                     <div v-if="chartPnl.twr.twOnly.valid" class="mt-1">
                                         <div class="flex items-baseline gap-2 flex-wrap">
                                             <span class="text-lg font-bold" :class="chartPnl.twr.twOnly.twrPct >= 0 ? 'text-up' : 'text-down'">
@@ -813,7 +872,7 @@
                                             </span>
                                         </div>
                                         <div class="text-xs mt-0.5 text-gray-500 dark:text-gray-400 flex justify-between">
-                                            <span>投資損益</span>
+                                            <span>實際投資損益</span>
                                             <span v-if="showPrivacy" class="font-medium" :class="getPnlClass(chartPnl.twr.twOnly.pnlAmount)">
                                                 {{ chartPnl.twr.twOnly.pnlAmount >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.twr.twOnly.pnlAmount, 'TWD') }}
                                             </span>
@@ -824,13 +883,47 @@
                                             <span v-if="showPrivacy">{{ chartPnl.twr.twOnly.netFlow > 0 ? '+' : '' }}{{ formatCurrency(chartPnl.twr.twOnly.netFlow, 'TWD') }}</span>
                                             <span v-else>****</span>
                                         </div>
+                                        <!-- 0050 影子模擬對照 -->
+                                        <div v-if="chartPnl.benchmarks && chartPnl.benchmarks.twOnly && chartPnl.benchmarks.twOnly.valid"
+                                            class="mt-2 pt-2 border-t border-blue-200/60 dark:border-blue-800/40 space-y-0.5 text-[11px]">
+                                            <div class="flex justify-between text-gray-500 dark:text-gray-400">
+                                                <span>0050 含息報酬</span>
+                                                <span class="font-medium" :class="chartPnl.benchmarks.twOnly.benchmarkReturnPct >= 0 ? 'text-up' : 'text-down'">
+                                                    {{ chartPnl.benchmarks.twOnly.benchmarkReturnPct >= 0 ? '+' : '' }}{{ chartPnl.benchmarks.twOnly.benchmarkReturnPct.toFixed(2) }}%
+                                                </span>
+                                            </div>
+                                            <div class="flex justify-between text-gray-500 dark:text-gray-400">
+                                                <span>同現金流買 0050 損益</span>
+                                                <span v-if="showPrivacy" :class="getPnlClass(chartPnl.benchmarks.twOnly.simPnl)">
+                                                    {{ chartPnl.benchmarks.twOnly.simPnl >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.benchmarks.twOnly.simPnl, 'TWD') }}
+                                                </span>
+                                                <span v-else>****</span>
+                                            </div>
+                                            <div class="flex justify-between font-bold pt-0.5">
+                                                <span class="text-gray-600 dark:text-gray-300">
+                                                    {{ chartPnl.benchmarks.twOnly.excessPnl >= 0 ? '比買 0050 多賺' : '比買 0050 少賺' }}
+                                                </span>
+                                                <span v-if="showPrivacy" :class="getPnlClass(chartPnl.benchmarks.twOnly.excessPnl)">
+                                                    {{ chartPnl.benchmarks.twOnly.excessPnl >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.benchmarks.twOnly.excessPnl, 'TWD') }}
+                                                </span>
+                                                <span v-else>****</span>
+                                            </div>
+                                            <div v-if="chartPnl.benchmarks.twOnly.depleted" class="text-[10px] text-gray-400">
+                                                註：期間提領曾超過模擬 0050 淨值
+                                            </div>
+                                        </div>
                                     </div>
                                     <div v-else class="text-xs text-gray-400 mt-1">區間資料不足</div>
                                 </div>
 
-                                <!-- 美股帳戶（USD 原幣） -->
-                                <div class="p-3 rounded-lg bg-rose-50/50 dark:bg-rose-900/10 border border-rose-100 dark:border-rose-900/30">
-                                    <div class="text-[11px] font-medium text-rose-700 dark:text-rose-300">美股帳戶（USD 原幣）</div>
+                                <!-- 美股帳戶（USD 原幣） vs VOO -->
+                                <div @click="setChartViewMode('usOnly')"
+                                    :class="chartViewMode === 'usOnly' ? 'ring-2 ring-rose-400 dark:ring-rose-500' : 'hover:border-rose-300 dark:hover:border-rose-700'"
+                                    class="p-3 rounded-lg bg-rose-50/50 dark:bg-rose-900/10 border border-rose-100 dark:border-rose-900/30 cursor-pointer transition">
+                                    <div class="flex items-center justify-between gap-1">
+                                        <span class="text-[11px] font-medium text-rose-700 dark:text-rose-300">美股帳戶（USD 原幣）</span>
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-medium">vs VOO</span>
+                                    </div>
                                     <div v-if="chartPnl.twr.usOnly.valid" class="mt-1">
                                         <div class="flex items-baseline gap-2 flex-wrap">
                                             <span class="text-lg font-bold" :class="chartPnl.twr.usOnly.twrPct >= 0 ? 'text-up' : 'text-down'">
@@ -842,7 +935,7 @@
                                             </span>
                                         </div>
                                         <div class="text-xs mt-0.5 text-gray-500 dark:text-gray-400 flex justify-between">
-                                            <span>投資損益</span>
+                                            <span>實際投資損益</span>
                                             <span v-if="showPrivacy" class="font-medium" :class="getPnlClass(chartPnl.twr.usOnly.pnlAmount)">
                                                 {{ chartPnl.twr.usOnly.pnlAmount >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.twr.usOnly.pnlAmount, 'USD') }}
                                             </span>
@@ -852,6 +945,35 @@
                                             <span>期間淨投入</span>
                                             <span v-if="showPrivacy">{{ chartPnl.twr.usOnly.netFlow > 0 ? '+' : '' }}{{ formatCurrency(chartPnl.twr.usOnly.netFlow, 'USD') }}</span>
                                             <span v-else>****</span>
+                                        </div>
+                                        <!-- VOO 影子模擬對照 -->
+                                        <div v-if="chartPnl.benchmarks && chartPnl.benchmarks.usOnly && chartPnl.benchmarks.usOnly.valid"
+                                            class="mt-2 pt-2 border-t border-rose-200/60 dark:border-rose-800/40 space-y-0.5 text-[11px]">
+                                            <div class="flex justify-between text-gray-500 dark:text-gray-400">
+                                                <span>VOO 含息報酬</span>
+                                                <span class="font-medium" :class="chartPnl.benchmarks.usOnly.benchmarkReturnPct >= 0 ? 'text-up' : 'text-down'">
+                                                    {{ chartPnl.benchmarks.usOnly.benchmarkReturnPct >= 0 ? '+' : '' }}{{ chartPnl.benchmarks.usOnly.benchmarkReturnPct.toFixed(2) }}%
+                                                </span>
+                                            </div>
+                                            <div class="flex justify-between text-gray-500 dark:text-gray-400">
+                                                <span>同現金流買 VOO 損益</span>
+                                                <span v-if="showPrivacy" :class="getPnlClass(chartPnl.benchmarks.usOnly.simPnl)">
+                                                    {{ chartPnl.benchmarks.usOnly.simPnl >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.benchmarks.usOnly.simPnl, 'USD') }}
+                                                </span>
+                                                <span v-else>****</span>
+                                            </div>
+                                            <div class="flex justify-between font-bold pt-0.5">
+                                                <span class="text-gray-600 dark:text-gray-300">
+                                                    {{ chartPnl.benchmarks.usOnly.excessPnl >= 0 ? '比買 VOO 多賺' : '比買 VOO 少賺' }}
+                                                </span>
+                                                <span v-if="showPrivacy" :class="getPnlClass(chartPnl.benchmarks.usOnly.excessPnl)">
+                                                    {{ chartPnl.benchmarks.usOnly.excessPnl >= 0 ? '+' : '' }}{{ formatCurrency(chartPnl.benchmarks.usOnly.excessPnl, 'USD') }}
+                                                </span>
+                                                <span v-else>****</span>
+                                            </div>
+                                            <div v-if="chartPnl.benchmarks.usOnly.depleted" class="text-[10px] text-gray-400">
+                                                註：期間提領曾超過模擬 VOO 淨值
+                                            </div>
                                         </div>
                                     </div>
                                     <div v-else class="text-xs text-gray-400 mt-1">區間資料不足</div>

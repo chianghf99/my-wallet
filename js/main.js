@@ -1,7 +1,7 @@
 import { db, auth } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
 import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
-import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, calcFuturesRiskMetrics, calcTwr, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
+import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
 import { stockChangelog } from './changelog.js';
 
 import { 
@@ -2927,7 +2927,197 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     }
                 };
 
-                // --- 10. 圖表繪製（資產走勢與配置圓餅）---
+                // --- 10. 圖表繪製（資產走勢、大盤影子模擬與配置圓餅）---
+                const chartViewMode = ref('networth'); // 'networth' | 'twWithFutures' | 'twOnly' | 'usOnly'
+                const benchmarkLoading = ref(false);
+                const benchmarkError = ref('');
+                const benchmarkMemCache = new Map();
+                const benchmarkInFlight = new Map();
+                let lastChartCtx = null;
+
+                // v6.0.0: 取得基準標的（0050.TW / VOO）的每日還原收盤價（含配息再投入與拆股還原）
+                // 抓一次涵蓋至少 5 年（或更早至 fromDate 前 14 天），同日寫入 localStorage 快取，
+                // 切換 1M / 3M / 6M / YTD / ALL 時秒開、不重複消耗 Yahoo API 額度。
+                const fetchBenchmarkHistory = async (symbol, fromDate, toDate) => {
+                    const today = getLocalDate();
+                    const cacheKey = `mywallet_bench_${symbol}_v1`;
+                    const checkHit = (entry) => entry && entry.fetchedDate === today && Array.isArray(entry.series) && entry.series.length >= 2 && entry.coveredFrom <= fromDate;
+
+                    const mem = benchmarkMemCache.get(symbol);
+                    if (checkHit(mem)) return mem.series;
+
+                    try {
+                        const raw = localStorage.getItem(cacheKey);
+                        if (raw) {
+                            const parsed = JSON.parse(raw);
+                            if (checkHit(parsed)) {
+                                benchmarkMemCache.set(symbol, parsed);
+                                return parsed.series;
+                            }
+                        }
+                    } catch (_) { /* 略過無效快取 */ }
+
+                    const inflightKey = `${symbol}:${fromDate}`;
+                    if (benchmarkInFlight.has(inflightKey)) return benchmarkInFlight.get(inflightKey);
+
+                    const task = (async () => {
+                        const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
+                        const fiveYearsAgoMs = Date.now() - 5 * 366 * 86400000;
+                        const p1Ms = Math.min(isFinite(fromMs) ? fromMs - 14 * 86400000 : fiveYearsAgoMs, fiveYearsAgoMs);
+                        const p1 = Math.max(0, Math.floor(p1Ms / 1000));
+                        const p2 = Math.floor((Date.now() + 2 * 86400000) / 1000);
+                        const fallbackTz = symbol.endsWith('.TW') || symbol.endsWith('.TWO') ? 'Asia/Taipei' : 'America/New_York';
+                        const hosts = ['query2.finance.yahoo.com', 'query1.finance.yahoo.com'];
+
+                        for (const host of hosts) {
+                            try {
+                                const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&period1=${p1}&period2=${p2}&events=div%2Csplits`;
+                                const resp = await fetchWithRetry(CF_PROXY + encodeURIComponent(url), 1, 9000);
+                                if (resp.status === 429 || !resp.ok) continue;
+                                const json = JSON.parse(await resp.text());
+                                if (json && json.chart && json.chart.error) return null;
+                                const series = parseYahooHistory(json, fallbackTz);
+                                if (series.length >= 2) {
+                                    const coveredFrom = fromDate < series[0].date ? fromDate : series[0].date;
+                                    const entry = { fetchedDate: today, coveredFrom, series };
+                                    benchmarkMemCache.set(symbol, entry);
+                                    try { localStorage.setItem(cacheKey, JSON.stringify(entry)); } catch (_) { /* quota 滿則只用記憶體 */ }
+                                    return series;
+                                }
+                            } catch (e) {
+                                console.warn(`[Benchmark] ${symbol} (${host}) 取得失敗`, e);
+                            }
+                        }
+                        return null;
+                    })();
+
+                    benchmarkInFlight.set(inflightKey, task);
+                    try { return await task; } finally { benchmarkInFlight.delete(inflightKey); }
+                };
+
+                const renderAssetChart = () => {
+                    if (!lastChartCtx || !document.getElementById('assetChart')) return;
+                    const { d, rateOf, calcNetWorth, twWithFuturesSeries, twOnlySeries, usOnlySeries, benchmarks } = lastChartCtx;
+
+                    if (chartInstance) chartInstance.destroy();
+                    const isDark = document.documentElement.classList.contains('dark');
+                    const totalColor = isDark ? '#a78bfa' : '#1f2937';
+                    const gridColor = isDark ? '#374151' : '#e5e7eb';
+                    const labels = d.map(x => x.date);
+                    const mode = chartViewMode.value;
+
+                    let datasets = [];
+                    let yTickFmt = v => 'NT$' + (v / 10000).toFixed(0) + '萬';
+                    let tooltipCurrency = 'TWD';
+
+                    if (mode === 'twWithFutures' || mode === 'twOnly' || mode === 'usOnly') {
+                        const cfgMap = {
+                            twWithFutures: {
+                                label: '台幣投資（台股＋期貨）',
+                                benchLabel: '模擬 0050（同現金流含息）',
+                                color: '#f59e0b',
+                                fill: 'rgba(245, 158, 11, 0.10)',
+                                actual: twWithFuturesSeries.map(p => p.value),
+                                sim: benchmarks && benchmarks.twWithFutures && benchmarks.twWithFutures.valid
+                                    ? benchmarks.twWithFutures.simSeries.map(p => p.value) : null,
+                                currency: 'TWD'
+                            },
+                            twOnly: {
+                                label: '純台股帳戶（不含期貨）',
+                                benchLabel: '模擬 0050（同現金流含息）',
+                                color: '#3b82f6',
+                                fill: 'rgba(59, 130, 246, 0.10)',
+                                actual: twOnlySeries.map(p => p.value),
+                                sim: benchmarks && benchmarks.twOnly && benchmarks.twOnly.valid
+                                    ? benchmarks.twOnly.simSeries.map(p => p.value) : null,
+                                currency: 'TWD'
+                            },
+                            usOnly: {
+                                label: '美股帳戶（USD 原幣）',
+                                benchLabel: '模擬 VOO（同現金流含息）',
+                                color: '#f43f5e',
+                                fill: 'rgba(244, 63, 94, 0.10)',
+                                actual: usOnlySeries.map(p => p.value),
+                                sim: benchmarks && benchmarks.usOnly && benchmarks.usOnly.valid
+                                    ? benchmarks.usOnly.simSeries.map(p => p.value) : null,
+                                currency: 'USD'
+                            }
+                        };
+                        const cfg = cfgMap[mode];
+                        tooltipCurrency = cfg.currency;
+                        if (cfg.currency === 'USD') {
+                            yTickFmt = v => Math.abs(v) >= 1000 ? 'US$' + (v / 1000).toFixed(0) + 'k' : 'US$' + Math.round(v);
+                        }
+                        datasets = [
+                            { label: cfg.label, data: cfg.actual, borderColor: cfg.color, fill: true, backgroundColor: cfg.fill, borderWidth: 2.5, tension: 0.25, pointRadius: labels.length > 60 ? 0 : 2, yAxisID: 'y' }
+                        ];
+                        if (cfg.sim) {
+                            datasets.push({
+                                label: cfg.benchLabel,
+                                data: cfg.sim,
+                                borderColor: '#10b981',
+                                borderDash: [6, 4],
+                                borderWidth: 2,
+                                fill: false,
+                                tension: 0.25,
+                                pointRadius: 0,
+                                yAxisID: 'y'
+                            });
+                        }
+                    } else {
+                        // 預設總資產走勢模式：維持原本淨資產與各帳戶，額外提供可點擊圖例展開的「台幣投資」與「模擬 0050」
+                        datasets = [
+                            { label: '淨資產 (Net Worth)', data: d.map(calcNetWorth), borderColor: totalColor, fill: true, backgroundColor: isDark ? 'rgba(167, 139, 250, 0.1)' : 'rgba(31,41,55,0.1)', tension: 0.3, yAxisID: 'y' },
+                            { label: '台幣投資 (台股+期貨)', data: twWithFuturesSeries.map(p => p.value), borderColor: '#f59e0b', hidden: true, tension: 0.3, yAxisID: 'y' },
+                            { label: '台股 (Stock)', data: d.map(x => x.twVal), borderColor: '#3b82f6', hidden: true, tension: 0.3, yAxisID: 'y' },
+                            { label: '美股 (Stock TWD)', data: d.map(x => (x.usVal || 0) * rateOf(x)), borderColor: '#ef4444', hidden: true, tension: 0.3, yAxisID: 'y' },
+                            { label: '台股帳戶 (Stock+Cash)', data: d.map(x => (x.twVal || 0) + (x.twCash || 0)), borderColor: '#93c5fd', borderDash: [5, 5], hidden: true, tension: 0.3, yAxisID: 'y' },
+                            { label: '美股帳戶 (Stock+Cash)', data: d.map(x => ((x.usVal || 0) + (x.usCash || 0)) * rateOf(x)), borderColor: '#fca5a5', borderDash: [5, 5], hidden: true, tension: 0.3, yAxisID: 'y' },
+                        ];
+                        if (benchmarks && benchmarks.twWithFutures && benchmarks.twWithFutures.valid) {
+                            datasets.push({
+                                label: '模擬 0050 (同台幣現金流)',
+                                data: benchmarks.twWithFutures.simSeries.map(p => p.value),
+                                borderColor: '#10b981',
+                                borderDash: [6, 4],
+                                hidden: true,
+                                tension: 0.3,
+                                yAxisID: 'y'
+                            });
+                        }
+                    }
+
+                    chartInstance = new Chart(document.getElementById('assetChart').getContext('2d'), {
+                        type: 'line',
+                        data: { labels, datasets },
+                        options: {
+                            responsive: true, maintainAspectRatio: false,
+                            interaction: { mode: 'index', intersect: false },
+                            scales: {
+                                y: { ticks: { callback: yTickFmt, color: isDark ? '#9ca3af' : '#666' }, grid: { color: gridColor } },
+                                x: { ticks: { color: isDark ? '#9ca3af' : '#666' }, grid: { color: gridColor } }
+                            },
+                            plugins: {
+                                legend: { labels: { color: isDark ? '#e5e7eb' : '#666' } },
+                                tooltip: {
+                                    callbacks: {
+                                        label: (ctx) => {
+                                            const v = ctx.parsed.y;
+                                            if (!showPrivacy.value) return `${ctx.dataset.label}: ****`;
+                                            return `${ctx.dataset.label}: ${formatCurrency(v, tooltipCurrency)}`;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                };
+
+                const setChartViewMode = (mode) => {
+                    chartViewMode.value = mode;
+                    renderAssetChart();
+                };
+
                 const drawChart = async () => {
                     if (!user.value || !document.getElementById('assetChart')) return;
                     const snap = await db.collection('users').doc(user.value.uid).collection('history')
@@ -2939,17 +3129,34 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     // v5.9.0: 快照有存當日匯率就用當日的；舊資料沒有才退回今天的匯率。
                     const rateOf = x => (x.rate > 0 ? x.rate : exchangeRate.value);
 
-                    // 計算期間損益與分市場時間加權報酬率 (TWR)
+                    // 計算期間損益、分市場時間加權報酬率 (TWR) 與大盤影子模擬 (PME)
                     const calcNetWorth = x => {
                         if (x.totalVal !== undefined && x.totalVal > 0) return x.totalVal;
                         const r = rateOf(x);
                         const asset = (x.twVal || 0) + (x.twCash || 0) + ((x.usVal || 0) + (x.usCash || 0)) * r + (x.realestate || 0) + (x.futures || 0) + (x.funds || 0);
                         return asset - (x.loan || 0);
                     };
+
+                    const twWithFuturesSeries = d.map(x => ({ date: x.date, value: (x.twVal || 0) + (x.twCash || 0) + (x.futures || 0) }));
+                    const twOnlySeries = d.map(x => ({ date: x.date, value: (x.twVal || 0) + (x.twCash || 0) }));
+                    const usOnlySeries = d.map(x => ({ date: x.date, value: (x.usVal || 0) + (x.usCash || 0) }));
+
+                    let benchmarks = null;
                     if (d.length >= 2) {
                         const startVal = calcNetWorth(d[0]);
                         const endVal = calcNetWorth(d[d.length - 1]);
-                        const flows = await fetchCashFlowsInRange(d[0].date, d[d.length - 1].date, d[0].timestamp || null);
+                        const fromDate = d[0].date;
+                        const toDate = d[d.length - 1].date;
+
+                        benchmarkLoading.value = true;
+                        benchmarkError.value = '';
+                        const [flows, hist0050, histVoo] = await Promise.all([
+                            fetchCashFlowsInRange(fromDate, toDate, d[0].timestamp || null),
+                            fetchBenchmarkHistory('0050.TW', fromDate, toDate),
+                            fetchBenchmarkHistory('VOO', fromDate, toDate)
+                        ]);
+                        benchmarkLoading.value = false;
+                        if (!hist0050 && !histVoo) benchmarkError.value = '暫時無法取得 0050 / VOO 歷史報價';
 
                         // 總淨資產的外部淨流入（排除期貨保證金內部搬錢）
                         const netFlow = flows
@@ -2959,55 +3166,31 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const base = Math.abs(startVal) + Math.max(0, netFlow);
                         const pct = base !== 0 ? (amount / base) * 100 : 0;
 
-                        // v5.39.0: 排除房地產，分三個投資帳戶計算 TWR 時間加權報酬率
-                        const twWithFutures = calcTwr(
-                            d.map(x => ({ date: x.date, value: (x.twVal || 0) + (x.twCash || 0) + (x.futures || 0) })),
-                            flows.filter(f => f.currency === 'TWD' && !f.isFuturesTransfer)
-                        );
-                        const twOnly = calcTwr(
-                            d.map(x => ({ date: x.date, value: (x.twVal || 0) + (x.twCash || 0) })),
-                            flows.filter(f => f.currency === 'TWD')
-                        );
-                        const usOnly = calcTwr(
-                            d.map(x => ({ date: x.date, value: (x.usVal || 0) + (x.usCash || 0) })),
-                            flows.filter(f => f.currency === 'USD')
-                        );
+                        const twWithFuturesFlows = flows.filter(f => f.currency === 'TWD' && !f.isFuturesTransfer);
+                        const twOnlyFlows = flows.filter(f => f.currency === 'TWD');
+                        const usOnlyFlows = flows.filter(f => f.currency === 'USD');
 
-                        chartPnl.value = { amount, pct, startVal, endVal, netFlow, twr: { twWithFutures, twOnly, usOnly } };
+                        // v5.39.0: 排除房地產，分三個投資帳戶計算 TWR 時間加權報酬率
+                        const twWithFutures = calcTwr(twWithFuturesSeries, twWithFuturesFlows);
+                        const twOnly = calcTwr(twOnlySeries, twOnlyFlows);
+                        const usOnly = calcTwr(usOnlySeries, usOnlyFlows);
+
+                        // v6.0.0: 同現金流影子大盤模擬（0050.TW / VOO 含息還原價）
+                        benchmarks = {
+                            twWithFutures: hist0050 ? calcBenchmarkSimulation(twWithFuturesSeries, twWithFuturesFlows, hist0050) : null,
+                            twOnly: hist0050 ? calcBenchmarkSimulation(twOnlySeries, twOnlyFlows, hist0050) : null,
+                            usOnly: histVoo ? calcBenchmarkSimulation(usOnlySeries, usOnlyFlows, histVoo) : null,
+                        };
+
+                        chartPnl.value = { amount, pct, startVal, endVal, netFlow, twr: { twWithFutures, twOnly, usOnly }, benchmarks };
                     } else if (d.length === 1) {
-                        chartPnl.value = { amount: 0, pct: 0, startVal: calcNetWorth(d[0]), endVal: calcNetWorth(d[0]), netFlow: 0, twr: null };
+                        chartPnl.value = { amount: 0, pct: 0, startVal: calcNetWorth(d[0]), endVal: calcNetWorth(d[0]), netFlow: 0, twr: null, benchmarks: null };
                     } else {
-                        chartPnl.value = { amount: null, pct: null, startVal: null, endVal: null, netFlow: 0, twr: null };
+                        chartPnl.value = { amount: null, pct: null, startVal: null, endVal: null, netFlow: 0, twr: null, benchmarks: null };
                     }
 
-                    if (chartInstance) chartInstance.destroy();
-                    const isDark = document.documentElement.classList.contains('dark');
-                    const totalColor = isDark ? '#a78bfa' : '#1f2937';
-                    const gridColor = isDark ? '#374151' : '#e5e7eb';
-                    // v5.21.0: 移除走勢圖上的槓桿比曲線。它與淨資產共用一張圖但單位完全不同（倍數 vs 金額），
-                    // 需要副 Y 軸才畫得下，實際上很難從中讀出有用的資訊；槓桿比在「資金管理」的儀表板看更清楚。
-
-                    chartInstance = new Chart(document.getElementById('assetChart').getContext('2d'), {
-                        type: 'line',
-                        data: {
-                            labels: d.map(x => x.date),
-                            datasets: [
-                                { label: '淨資產 (Net Worth)', data: d.map(calcNetWorth), borderColor: totalColor, fill: true, backgroundColor: isDark ? 'rgba(167, 139, 250, 0.1)' : 'rgba(31,41,55,0.1)', tension: 0.3, yAxisID: 'y' },
-                                { label: '台股 (Stock)', data: d.map(x => x.twVal), borderColor: '#3b82f6', hidden: true, tension: 0.3, yAxisID: 'y' },
-                                { label: '美股 (Stock TWD)', data: d.map(x => (x.usVal || 0) * rateOf(x)), borderColor: '#ef4444', hidden: true, tension: 0.3, yAxisID: 'y' },
-                                { label: '台股帳戶 (Stock+Cash)', data: d.map(x => (x.twVal || 0) + (x.twCash || 0)), borderColor: '#93c5fd', borderDash: [5, 5], hidden: true, tension: 0.3, yAxisID: 'y' },
-                                { label: '美股帳戶 (Stock+Cash)', data: d.map(x => ((x.usVal || 0) + (x.usCash || 0)) * rateOf(x)), borderColor: '#fca5a5', borderDash: [5, 5], hidden: true, tension: 0.3, yAxisID: 'y' },
-                            ]
-                        },
-                        options: {
-                            responsive: true, maintainAspectRatio: false,
-                            scales: {
-                                y: { ticks: { callback: v => 'NT$' + (v / 10000).toFixed(0) + '萬', color: isDark ? '#9ca3af' : '#666' }, grid: { color: gridColor } },
-                                x: { ticks: { color: isDark ? '#9ca3af' : '#666' }, grid: { color: gridColor } }
-                            },
-                            plugins: { legend: { labels: { color: isDark ? '#e5e7eb' : '#666' } } }
-                        }
-                    });
+                    lastChartCtx = { d, rateOf, calcNetWorth, twWithFuturesSeries, twOnlySeries, usOnlySeries, benchmarks };
+                    renderAssetChart();
                 };
                 // v4.9.0: 單環圓餅，各持股 + 現金各一片，分母 = 股票現值 + 同幣別現金
                 const drawPieCharts = () => {
@@ -4044,7 +4227,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     showModal, isEditing, form, openModal, editStock, closeModal, saveStock, deleteStock,
                     showTransModal, transForm, openTransModal, closeTransModal, submitTransaction, calculateNewAvg, isFundMode, openFundModal,
                     autoFetchName, autoFetchTransName, fetchPrices, fetchAllPrices, allPricesUpdating, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountClass, getAmountSign,
-                    chartStartDate, chartEndDate, drawChart, chartPnl, prevDayData, exportData, realizedGains, realizedTotalTw, realizedTotalUs,
+                    chartStartDate, chartEndDate, drawChart, chartPnl, chartViewMode, setChartViewMode, benchmarkLoading, benchmarkError, prevDayData, exportData, realizedGains, realizedTotalTw, realizedTotalUs,
                     divRange, divSearchQuery, setDivRange, divStartDate, divEndDate, fetchDividends, dividendRecords, dividendRangeTw, dividendRangeUs,
                     transactionHistory, fetchTransactions, deleteTransaction, deleteDividend, deleteRealized,
                     transStartDate, transEndDate, sortTransaction, sortDividend, sortedTransactions, sortedDividends,

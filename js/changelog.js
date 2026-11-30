@@ -13,6 +13,14 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.0.0", date: "2026-12-01",
+        items: [
+            "<strong>大盤影子帳戶模擬（PME）正式上線</strong>：以相同期初本金與每一筆出入金的時間點，模擬全數改買 <code>0050.TW</code>（台幣投資含期貨／純台股）與 <code>VOO</code>（美股原幣）的含息＋拆股還原績效。",
+            "三張市場 TWR 卡片新增「基準含息報酬」「同現金流買 0050 / VOO 損益」與「比買大盤多賺／少賺」超額損益金額；走勢圖新增一鍵切換視角（總資產走勢／台幣投資 vs 0050／純台股 vs 0050／美股 vs VOO），直接以實線對照綠色虛線並同步支援點擊卡片切換。",
+            "歷史報價透過既有代理抓 Yahoo Finance <code>adjclose</code> 還原收盤價並寫入當日 <code>localStorage</code> 快取，切換區間秒開不重複消耗額度；<code>valuation.js</code> 新增 <code>parseYahooHistory</code> 與 <code>calcBenchmarkSimulation</code> 及 14 項回歸測試。"
+        ]
+    },
+    {
         version: "v5.39.0", date: "2026-11-30",
         items: [
             "資產走勢圖下方的期間績效全面升級為<strong>分市場時間加權報酬率（TWR，排除房地產）</strong>：拆成「台幣投資（台股＋期貨）」「純台股帳戶（不含期貨）」「美股帳戶（USD 原幣）」三張卡片，滿 365 天自動附帶年化報酬率（CAGR）。",

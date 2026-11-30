@@ -1,7 +1,7 @@
 import { db, auth } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
 import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
-import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, calcFuturesRiskMetrics, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
+import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, calcFuturesRiskMetrics, calcTwr, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
 import { stockChangelog } from './changelog.js';
 
 import { 
@@ -2893,30 +2893,37 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 // v5.9.0: 期間損益要扣掉本金進出，否則「這個月匯 50 萬進來」會被算成賺了 50 萬。
                 // 只認銀行活存的存入/提出；期貨保證金劃轉是內部搬錢（現金↔保證金），淨資產沒變不能算。
                 // 借款/還款若有連動現金則資產與負債同增同減，淨資產不變，本來就不必調整。
-                const fetchNetExternalFlow = async (fromDate, toDate, startSnapshotTs = null) => {
-                    if (!user.value) return 0;
+                // v5.39.0: 一次撈出區間內所有 CASH 存提紀錄，同時供給總淨資產與三個分市場（台幣投資池 / 純台股 / 美股原幣）的 TWR 計算。
+                // 注意：期貨保證金互轉對「台幣投資池（台股+期貨）」與「總淨資產」是內部搬錢（不列入 CF），
+                // 但對「純台股帳戶（不含期貨）」則是實際的資金流出／流入（必須列入 CF）。
+                const fetchCashFlowsInRange = async (fromDate, toDate, startSnapshotTs = null) => {
+                    if (!user.value) return [];
                     const startSnapTsMs = startSnapshotTs && typeof startSnapshotTs.toMillis === 'function' ? startSnapshotTs.toMillis() : null;
                     try {
-                        // v5.35.0: 用 >= fromDate，再用 isFlowAfterStartSnapshot 判斷起始日當天的入金是否發生在快照之後，
-                        // 避免下午拍完快照、晚上匯錢進來卻沒扣到這筆本金。
                         const snap = await db.collection('users').doc(user.value.uid).collection('transactions')
                             .where('date', '>=', fromDate)
                             .where('date', '<=', toDate).get();
-                        return snap.docs.reduce((acc, doc) => {
+                        const list = [];
+                        for (const doc of snap.docs) {
                             const t = doc.data();
-                            if (t.symbol !== 'CASH') return acc;
-                            if (t.type !== 'deposit' && t.type !== 'withdraw') return acc;
-                            if (t.linkedFuturesTxId) return acc;
-                            if (`${t.name || ''}${t.memo || ''}`.includes('期貨保證金')) return acc; // 舊資料沒有 linkedFuturesTxId
+                            if (t.symbol !== 'CASH') continue;
+                            if (t.type !== 'deposit' && t.type !== 'withdraw') continue;
                             const txTsMs = t.timestamp && typeof t.timestamp.toMillis === 'function' ? t.timestamp.toMillis() : null;
-                            if (!isFlowAfterStartSnapshot(t.date, fromDate, txTsMs, startSnapTsMs)) return acc;
-                            const rate = t.currency === 'USD' ? exchangeRate.value : 1;
-                            const amt = Math.abs(t.totalAmount || 0) * rate;
-                            return acc + (t.type === 'deposit' ? amt : -amt);
-                        }, 0);
+                            if (!isFlowAfterStartSnapshot(t.date, fromDate, txTsMs, startSnapTsMs)) continue;
+                            const isFuturesTransfer = Boolean(t.linkedFuturesTxId) || `${t.name || ''}${t.memo || ''}`.includes('期貨保證金');
+                            const amt = Math.abs(t.totalAmount || 0);
+                            const signed = t.type === 'deposit' ? amt : -amt;
+                            list.push({
+                                date: t.date,
+                                currency: t.currency === 'USD' ? 'USD' : 'TWD',
+                                amount: signed,
+                                isFuturesTransfer
+                            });
+                        }
+                        return list;
                     } catch (e) {
                         console.warn('[期間損益] 取得資金進出失敗，本次不扣除本金', e);
-                        return 0;
+                        return [];
                     }
                 };
 
@@ -2932,7 +2939,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     // v5.9.0: 快照有存當日匯率就用當日的；舊資料沒有才退回今天的匯率。
                     const rateOf = x => (x.rate > 0 ? x.rate : exchangeRate.value);
 
-                    // 計算期間損益
+                    // 計算期間損益與分市場時間加權報酬率 (TWR)
                     const calcNetWorth = x => {
                         if (x.totalVal !== undefined && x.totalVal > 0) return x.totalVal;
                         const r = rateOf(x);
@@ -2942,17 +2949,35 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     if (d.length >= 2) {
                         const startVal = calcNetWorth(d[0]);
                         const endVal = calcNetWorth(d[d.length - 1]);
-                        const netFlow = await fetchNetExternalFlow(d[0].date, d[d.length - 1].date, d[0].timestamp || null);
+                        const flows = await fetchCashFlowsInRange(d[0].date, d[d.length - 1].date, d[0].timestamp || null);
+
+                        // 總淨資產的外部淨流入（排除期貨保證金內部搬錢）
+                        const netFlow = flows
+                            .filter(f => !f.isFuturesTransfer)
+                            .reduce((acc, f) => acc + f.amount * (f.currency === 'USD' ? exchangeRate.value : 1), 0);
                         const amount = endVal - startVal - netFlow;
-                        // 分母用「期初淨資產 + 期間淨投入」概略代表這段期間投入的本金，
-                        // 否則從 0 開始的新帳戶匯錢進來會算出 0%。
                         const base = Math.abs(startVal) + Math.max(0, netFlow);
                         const pct = base !== 0 ? (amount / base) * 100 : 0;
-                        chartPnl.value = { amount, pct, startVal, endVal, netFlow };
+
+                        // v5.39.0: 排除房地產，分三個投資帳戶計算 TWR 時間加權報酬率
+                        const twWithFutures = calcTwr(
+                            d.map(x => ({ date: x.date, value: (x.twVal || 0) + (x.twCash || 0) + (x.futures || 0) })),
+                            flows.filter(f => f.currency === 'TWD' && !f.isFuturesTransfer)
+                        );
+                        const twOnly = calcTwr(
+                            d.map(x => ({ date: x.date, value: (x.twVal || 0) + (x.twCash || 0) })),
+                            flows.filter(f => f.currency === 'TWD')
+                        );
+                        const usOnly = calcTwr(
+                            d.map(x => ({ date: x.date, value: (x.usVal || 0) + (x.usCash || 0) })),
+                            flows.filter(f => f.currency === 'USD')
+                        );
+
+                        chartPnl.value = { amount, pct, startVal, endVal, netFlow, twr: { twWithFutures, twOnly, usOnly } };
                     } else if (d.length === 1) {
-                        chartPnl.value = { amount: 0, pct: 0, startVal: calcNetWorth(d[0]), endVal: calcNetWorth(d[0]), netFlow: 0 };
+                        chartPnl.value = { amount: 0, pct: 0, startVal: calcNetWorth(d[0]), endVal: calcNetWorth(d[0]), netFlow: 0, twr: null };
                     } else {
-                        chartPnl.value = { amount: null, pct: null, startVal: null, endVal: null, netFlow: 0 };
+                        chartPnl.value = { amount: null, pct: null, startVal: null, endVal: null, netFlow: 0, twr: null };
                     }
 
                     if (chartInstance) chartInstance.destroy();

@@ -6,7 +6,7 @@
 //
 // 執行：node scripts/test-valuation.mjs
 
-import { computePortfolio, buildSnapshotFields, buildExposureTrend, calcDailyChange, calcFuturesRiskMetrics } from '../js/utils/valuation.js';
+import { computePortfolio, buildSnapshotFields, buildExposureTrend, calcDailyChange, calcFuturesRiskMetrics, calcTwr } from '../js/utils/valuation.js';
 
 // --- 比對基準 ---
 // 原則上逐字對應線上公式，用來確認重構沒有改變計算結果。
@@ -322,6 +322,52 @@ const hedged = calcFuturesRiskMetrics(
 expect('多空總曝險 = 400萬', hedged.grossExposure, 4000000);
 expect('多空淨曝險 = +200萬', hedged.netExposure, 2000000);
 expect('多空淨每點價值 = +100', hedged.taiexPointValue, 100);
+
+// --- calcTwr：時間加權報酬率（排除出入金扭曲與房產稀釋） ---
+// 情境 1：無出入金，100 萬漲到 110 萬再漲到 121 萬 → TWR = +21%
+const twrSimple = calcTwr([
+    { date: '2026-01-01', value: 1000000 },
+    { date: '2026-06-01', value: 1100000 },
+    { date: '2026-11-01', value: 1210000 },
+], []);
+expect('TWR 無出入金 = +21%', +twrSimple.twrPct.toFixed(4), 21);
+expect('TWR 純投資損益 = +210,000', twrSimple.pnlAmount, 210000);
+expect('TWR 未滿一年不強行年化', twrSimple.annualizedPct, null);
+
+// 情境 2：盤中/期中大額入金不稀釋先前報酬
+// Day1=100萬 → Day2 漲10% 變 110萬 → Day3 入金 100萬（當天沒漲跌，變 210萬）→ Day4 再漲 10% 變 231萬
+// 理論 TWR = 1.1 * 1.0 * 1.1 - 1 = +21%，純投資損益 = 231 - 100 - 100 = +31萬
+const twrDeposit = calcTwr([
+    { date: '2026-01-01', value: 1000000 },
+    { date: '2026-01-02', value: 1100000 },
+    { date: '2026-01-03', value: 2100000 },
+    { date: '2026-01-04', value: 2310000 },
+], [{ date: '2026-01-03', amount: 1000000 }]);
+expect('TWR 期中大額入金（當天平盤）不受稀釋，精確 +21%', +twrDeposit.twrPct.toFixed(4), 21);
+expect('TWR 純投資損益扣除本金後 = +310,000', twrDeposit.pnlAmount, 310000);
+expect('TWR 淨流入 = +1,000,000', twrDeposit.netFlow, 1000000);
+
+// 情境 3：大額出金一樣不失真
+// Day1=200萬 → Day2 跌10% 變 180萬 → Day3 提出 80萬（當天沒漲跌，變 100萬）→ Day4 漲 10% 變 110萬
+// 理論 TWR = 0.9 * 1.0 * 1.1 - 1 = -1%
+const twrWithdraw = calcTwr([
+    { date: '2026-01-01', value: 2000000 },
+    { date: '2026-01-02', value: 1800000 },
+    { date: '2026-01-03', value: 1000000 },
+    { date: '2026-01-04', value: 1100000 },
+], [{ date: '2026-01-03', amount: -800000 }]);
+expect('TWR 期中大額出金精確 = -1%', +twrWithdraw.twrPct.toFixed(4), -1);
+expect('TWR 出金後純投資損益 = -100,000', twrWithdraw.pnlAmount, -100000);
+
+// 情境 4：滿兩年（730 天）漲 +44% → 年化精確 = +20%
+const twrAnnual = calcTwr([
+    { date: '2024-01-01', value: 1000000 },
+    { date: '2025-12-31', value: 1440000 },
+], []);
+expect('TWR 兩年 +44% → 年化 = +20%', +twrAnnual.annualizedPct.toFixed(2), 20);
+
+// 情境 5：資料不足 2 筆不炸
+expect('TWR 僅 1 筆資料回 valid=false', calcTwr([{ date: '2026-01-01', value: 100 }], []).valid, false);
 
 console.log(failures ? `\n❌ ${failures} 項不一致` : '\n全部通過：重構未改變任何計算結果');
 // 在 Node 下以離開碼回報結果；其他 JS 引擎（例如用 jsc 快速跑）則略過

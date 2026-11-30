@@ -350,6 +350,106 @@ export const buildExposureTrend = (rows = []) => {
     };
 };
 
+// 解析 'YYYY-MM-DD' 為 UTC 午夜毫秒，供計算 TWR 區間天數與年化用
+const parseDateUtcMs = (ymd) => {
+    if (typeof ymd !== 'string') return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+    if (!m) return null;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+};
+
+/**
+ * 計算區間的時間加權報酬率（TWR, Time-Weighted Return）與純投資損益。
+ *
+ * 為什麼改用 TWR：
+ * 1) 總淨資產含房地產會嚴重稀釋投資報酬率，因此應分市場（台幣投資池、純台股、美股原幣）
+ *    排除房地產單獨計算。
+ * 2) 簡易分母 `|startVal| + max(0, netFlow)` 會在年底大額入金或期中大額出金時失真；
+ *    TWR 將每日子期報酬串乘，完全排除出入金時間點的扭曲，可直接與 0050 / SPY 對照。
+ *
+ * 日內資金流近似：
+ * 無出入金的日子（cf === 0）分母即為 prevVal（標準 TWR）；
+ * 有出入金的日子採用日內中點 `prevVal + 0.5 * cf`（Modified Dietz），避免盤前大額入金
+ * 當天漲跌 1% 卻除以極小的昨日餘額而爆出離群值。
+ *
+ * @param {Array<{date: string, value: number}>} series 依日期升冪排列的每日資產數值
+ * @param {Array<{date: string, amount: number}>} flows 外部資金流（正=入金、負=出金）
+ */
+export const calcTwr = (series = [], flows = []) => {
+    const clean = (series || [])
+        .filter(x => x && typeof x.date === 'string' && isFinite(Number(x.value)))
+        .map(x => ({ date: x.date, value: Number(x.value) }));
+
+    if (clean.length < 2) {
+        const only = clean.length === 1 ? clean[0].value : null;
+        return {
+            valid: false,
+            twrPct: null,
+            annualizedPct: null,
+            pnlAmount: only !== null ? 0 : null,
+            netFlow: 0,
+            startVal: only,
+            endVal: only,
+            days: 0
+        };
+    }
+
+    const startDate = clean[0].date;
+    const endDate = clean[clean.length - 1].date;
+    const sortedFlows = (flows || [])
+        .filter(f => f && typeof f.date === 'string' && isFinite(Number(f.amount)) && f.date >= startDate && f.date <= endDate)
+        .map(f => ({ date: f.date, amount: Number(f.amount) }));
+
+    let factor = 1;
+    let totalNetFlow = 0;
+    let countedSteps = 0;
+
+    for (let i = 1; i < clean.length; i++) {
+        const prev = clean[i - 1];
+        const curr = clean[i];
+        // 將 (prev.date, curr.date] 之間的所有資金進出歸入這個子期（中間漏拍快照也能精準涵蓋）
+        // 第一步另外包含起始日當天（在起始快照之後才發生的）資金流，由呼叫端預先過濾好才傳入 flows
+        let cf = 0;
+        for (const f of sortedFlows) {
+            if (i === 1 ? (f.date >= prev.date && f.date <= curr.date) : (f.date > prev.date && f.date <= curr.date)) {
+                cf += f.amount;
+            }
+        }
+        totalNetFlow += cf;
+
+        const denom = prev.value + 0.5 * cf;
+        if (prev.value > 0 && denom > 0) {
+            const sub = (curr.value - prev.value - cf) / denom;
+            if (1 + sub > 0) {
+                factor *= (1 + sub);
+                countedSteps++;
+            }
+        }
+    }
+
+    const startVal = clean[0].value;
+    const endVal = clean[clean.length - 1].value;
+    const pnlAmount = endVal - startVal - totalNetFlow;
+    const twr = factor - 1;
+    const startMs = parseDateUtcMs(startDate);
+    const endMs = parseDateUtcMs(endDate);
+    const days = (startMs !== null && endMs !== null) ? Math.max(0, Math.round((endMs - startMs) / 86400000)) : 0;
+    const annualizedPct = (countedSteps > 0 && days >= 365 && factor > 0)
+        ? (Math.pow(factor, 365 / days) - 1) * 100
+        : null;
+
+    return {
+        valid: countedSteps > 0,
+        twrPct: countedSteps > 0 ? twr * 100 : null,
+        annualizedPct,
+        pnlAmount,
+        netFlow: totalNetFlow,
+        startVal,
+        endVal,
+        days
+    };
+};
+
 /** 每日快照要寫進 Firestore 的欄位，由 computePortfolio 的結果整理而成 */
 export const buildSnapshotFields = (input) => {
     const p = computePortfolio(input);

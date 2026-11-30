@@ -3049,7 +3049,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             yTickFmt = v => Math.abs(v) >= 1000 ? 'US$' + (v / 1000).toFixed(0) + 'k' : 'US$' + Math.round(v);
                         }
                         datasets = [
-                            { label: cfg.label, data: cfg.actual, borderColor: cfg.color, fill: true, backgroundColor: cfg.fill, borderWidth: 2.5, tension: 0.25, pointRadius: labels.length > 60 ? 0 : 2, yAxisID: 'y' }
+                            { label: cfg.label, data: cfg.actual, borderColor: cfg.color, fill: true, backgroundColor: cfg.fill, borderWidth: 2.5, tension: 0.25, yAxisID: 'y' }
                         ];
                         if (cfg.sim) {
                             datasets.push({
@@ -3060,7 +3060,6 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 borderWidth: 2,
                                 fill: false,
                                 tension: 0.25,
-                                pointRadius: 0,
                                 yAxisID: 'y'
                             });
                         }
@@ -3093,6 +3092,13 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         options: {
                             responsive: true, maintainAspectRatio: false,
                             interaction: { mode: 'index', intersect: false },
+                            elements: {
+                                point: {
+                                    radius: labels.length > 45 ? 0 : 2.5,
+                                    hoverRadius: 5,
+                                    hitRadius: 10
+                                }
+                            },
                             scales: {
                                 y: { ticks: { callback: yTickFmt, color: isDark ? '#9ca3af' : '#666' }, grid: { color: gridColor } },
                                 x: { ticks: { color: isDark ? '#9ca3af' : '#666' }, grid: { color: gridColor } }

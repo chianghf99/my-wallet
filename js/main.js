@@ -789,7 +789,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 // v5.28.0: 三顆更新按鈕互斥。台股／美股本來就用 loadingTarget 互鎖，
                 // 但期貨走的是另一個 futuresLoading 旗標，兩邊互不知道 —— 期貨移到頂端
                 // 與它們並排後，看起來是同一組按鈕卻只有兩顆會一起變灰，而且可以同時觸發。
-                const anyPriceUpdating = computed(() => loadingTarget.value !== null || futuresLoading.value);
+                // v5.38.0: 加上 allPricesUpdating 供「全部更新」鎖定。
+                const allPricesUpdating = ref(false);
+                const anyPriceUpdating = computed(() => loadingTarget.value !== null || futuresLoading.value || allPricesUpdating.value);
 
                 // --- v5.27.0: 持倉曝險趨勢 ---
                 //
@@ -3787,7 +3789,24 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     return null;
                 };
                 const autoFetchName = async () => { const s = form.value.symbol; if (!s) return; if (/^\d/.test(s)) { form.value.currency = 'TWD'; } else if (/^[A-Za-z\.-]+$/.test(s)) { form.value.currency = 'USD'; form.value.marketType = 'us'; } if (!form.value.name) form.value.name = '查詢中...'; const d = await getYahooData(s); if (d) { if (form.value.name === '查詢中...') form.value.name = d.name || d.symbol; form.value.currentPrice = d.regularMarketPrice; form.value.previousClose = d.previousClose; } else { if (form.value.name === '查詢中...') form.value.name = ''; toastErr('查無此代號'); } };
-                const autoFetchTransName = async () => { const s = transForm.value.symbol; if (!s) return; const localStock = stocks.value.find(st => st.symbol && st.symbol.toUpperCase() === s.toUpperCase()); if (localStock) { transForm.value.name = localStock.name; form.value.currency = localStock.currency; return; } if (/^\d/.test(s)) form.value.currency = 'TWD'; else if (/^[A-Za-z\.-]+$/.test(s)) form.value.currency = 'USD'; if (!transForm.value.name) transForm.value.name = '查詢中...'; const d = await getYahooData(s); if (d) { if (transForm.value.name === '查詢中...') transForm.value.name = d.name || d.symbol; } else { if (transForm.value.name === '查詢中...') transForm.value.name = ''; } };
+                const autoFetchTransName = async () => { const s = transForm.value.symbol; if (!s) return; const localStock = stocks.value.find(st => st.symbol && st.symbol.toUpperCase() === s.toUpperCase()); if (localStock) { transForm.value.name = localStock.name; transForm.value.currentShares = localStock.shares || 0; transForm.value.currentAvg = localStock.avgCost || 0; form.value.currency = localStock.currency; return; } if (/^\d/.test(s)) form.value.currency = 'TWD'; else if (/^[A-Za-z\.-]+$/.test(s)) form.value.currency = 'USD'; if (!transForm.value.name) transForm.value.name = '查詢中...'; const d = await getYahooData(s); if (d) { if (transForm.value.name === '查詢中...') transForm.value.name = d.name || d.symbol; } else { if (transForm.value.name === '查詢中...') transForm.value.name = ''; } };
+                // v5.38.0: 一鍵依序更新台股、美股與期貨（各函式內部各自處理匯率與批次寫入）
+                const fetchAllPrices = async () => {
+                    if (!user.value || anyPriceUpdating.value) return;
+                    allPricesUpdating.value = true;
+                    try {
+                        let ran = false;
+                        if (twStockList.value.length > 0) { await fetchPrices('TW'); ran = true; }
+                        if (usStockList.value.length > 0) { await fetchPrices('US'); ran = true; }
+                        if (futuresPositions.value.length > 0) { await fetchFuturesPricesDirect(); ran = true; }
+                        if (!ran) {
+                            await fetchExchangeRate();
+                            showToast('目前無股票或期貨部位，已更新匯率', 'info');
+                        }
+                    } finally {
+                        allPricesUpdating.value = false;
+                    }
+                };
                 // --- 14. 批次取價、匯率套用與表格排序 ---
                 // [主程式] 批次更新股價 (支援分流 + 必定更新匯率)
                 const fetchPrices = async (marketType) => {
@@ -3998,8 +4017,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     twStats, usStats, twDailyChange, usDailyChange, grandTotalValue, grandTotalAssets, grandTotalExposure, grandTotalPnL, twPieRatios, usPieRatios, twStockList, usStockList, stockMarkets, leverageRatio, exposureRatio,
                     financialAssets, financialLoans, financialNetWorth, financialExposure, positionExposureMultiplier, twPositionExposureMultiplier, usPositionExposureMultiplier,
                     showModal, isEditing, form, openModal, editStock, closeModal, saveStock, deleteStock,
-                    showTransModal, transForm, openTransModal, closeTransModal, submitTransaction, isFundMode, openFundModal,
-                    autoFetchName, autoFetchTransName, fetchPrices, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountClass, getAmountSign,
+                    showTransModal, transForm, openTransModal, closeTransModal, submitTransaction, calculateNewAvg, isFundMode, openFundModal,
+                    autoFetchName, autoFetchTransName, fetchPrices, fetchAllPrices, allPricesUpdating, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountClass, getAmountSign,
                     chartStartDate, chartEndDate, drawChart, chartPnl, prevDayData, exportData, realizedGains, realizedTotalTw, realizedTotalUs,
                     divRange, divSearchQuery, setDivRange, divStartDate, divEndDate, fetchDividends, dividendRecords, dividendRangeTw, dividendRangeUs,
                     transactionHistory, fetchTransactions, deleteTransaction, deleteDividend, deleteRealized,

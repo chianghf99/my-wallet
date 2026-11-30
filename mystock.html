@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v5.37.1</title>
+    <title>我的投資組合 | Portfolio v5.38.0</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -455,25 +455,32 @@
                             </span>
                             <span class="hidden sm:inline"> | 更新: {{ lastUpdated }}</span>
                         </div>
-                        <div class="flex gap-2 items-center">
+                        <div class="flex gap-1.5 sm:gap-2 items-center">
+                            <!-- v5.38.0: 新增一鍵全部更新（依序更新台股 → 美股 → 期貨） -->
+                            <button @click="fetchAllPrices()" :disabled="anyPriceUpdating"
+                                class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md shadow hover:bg-indigo-500 disabled:bg-indigo-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                                title="依序更新匯率、台股、美股與期貨">
+                                <i class="fa-solid fa-arrows-rotate" :class="{'fa-spin': allPricesUpdating}"></i>
+                                <span class="whitespace-nowrap"><template v-if="allPricesUpdating">全更中…</template><template v-else><span class="hidden sm:inline">全部更新</span><span class="sm:hidden">全更</span></template></span>
+                            </button>
+
                             <!-- v5.28.0: 期貨更新移到這裡與台股／美股並排。nav 是 sticky，
                                  放頂端就永遠點得到，不必先切到期貨分頁再往下捲。
-                                 三顆共用 anyPriceUpdating 互鎖，避免同時觸發。
-                                 手機上「更新」二字隱藏，只留台股／美股／期貨，否則四顆按鈕會折行。 -->
+                                 按鈕共用 anyPriceUpdating 互鎖，避免同時觸發。 -->
                             <button @click="fetchPrices('TW')" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-slate-700 rounded-md shadow hover:bg-slate-600 disabled:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
+                                class="flex items-center gap-1.5 px-2 sm:px-3 py-2 text-sm font-medium text-white bg-slate-700 rounded-md shadow hover:bg-slate-600 disabled:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
                                 <i class="fa-solid fa-rotate" :class="{'fa-spin': loadingTarget === 'TW'}"></i>
                                 <span class="whitespace-nowrap"><template v-if="loadingTarget === 'TW'">更新中…</template><template v-else><span class="hidden sm:inline">更新</span>台股</template></span>
                             </button>
 
                             <button @click="fetchPrices('US')" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-slate-800 rounded-md shadow hover:bg-slate-700 disabled:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
+                                class="flex items-center gap-1.5 px-2 sm:px-3 py-2 text-sm font-medium text-white bg-slate-800 rounded-md shadow hover:bg-slate-700 disabled:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
                                 <i class="fa-solid fa-rotate" :class="{'fa-spin': loadingTarget === 'US'}"></i>
                                 <span class="whitespace-nowrap"><template v-if="loadingTarget === 'US'">更新中…</template><template v-else><span class="hidden sm:inline">更新</span>美股</template></span>
                             </button>
 
                             <button @click="fetchFuturesPricesDirect()" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-amber-700 rounded-md shadow hover:bg-amber-600 disabled:bg-amber-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
+                                class="flex items-center gap-1.5 px-2 sm:px-3 py-2 text-sm font-medium text-white bg-amber-700 rounded-md shadow hover:bg-amber-600 disabled:bg-amber-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
                                 <i class="fa-solid fa-rotate" :class="{'fa-spin': futuresLoading}"></i>
                                 <span class="whitespace-nowrap"><template v-if="futuresLoading">更新中…</template><template v-else><span class="hidden sm:inline">更新</span>期貨</template></span>
                             </button>
@@ -648,6 +655,26 @@
                                     </button>
                                     <button @click="dismissBackupReminder"
                                         class="text-xs text-amber-600 dark:text-amber-400 hover:underline">稍後再說</button>
+                                </div>
+
+                                <!-- v5.38.0: 期貨即將結算提醒橫幅（只在 7 天內有近月未轉部位、且目前不在期貨頁時出現） -->
+                                <div v-if="futuresRollSummary && !(activeSection === 'investments' && investmentsTab === 'futures')"
+                                    class="mb-6 rounded-lg border px-4 py-3 flex flex-wrap items-center gap-3"
+                                    :class="futuresRollSummary.level === 'soon'
+                                        ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20'
+                                        : 'border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/20'">
+                                    <i class="fa-solid fa-rotate"
+                                        :class="futuresRollSummary.level === 'soon' ? 'text-amber-500' : 'text-red-500'"></i>
+                                    <div class="text-sm flex-1 min-w-[12rem]"
+                                        :class="futuresRollSummary.level === 'soon' ? 'text-amber-800 dark:text-amber-300' : 'text-red-800 dark:text-red-300'">
+                                        <strong>期貨轉倉提醒：</strong>還有 {{ futuresRollSummary.count }} 筆（{{ futuresRollSummary.lots }} 口）停在近月
+                                        <span class="text-xs opacity-80 ml-1">— 最近結算 {{ futuresRollSummary.soonestDate }}（{{ futuresRollSummary.soonestLabel }}）</span>
+                                    </div>
+                                    <button @click="activeSection = 'investments'; investmentsTab = 'futures'"
+                                        class="px-3 py-1.5 rounded-md text-sm font-medium text-white transition"
+                                        :class="futuresRollSummary.level === 'soon' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-red-600 hover:bg-red-500'">
+                                        前往轉倉
+                                    </button>
                                 </div>
 
                                 <div class="flex flex-wrap gap-2 justify-center mb-6">
@@ -4289,8 +4316,21 @@
                                     </select>
                                 </div>
                             </div>
+                            <!-- v5.38.0: 買進、賣出與領息統一提供日期欄位，避免事後補登被迫記成今天 -->
+                            <div class="mt-2">
+                                <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1">{{ transForm.type === 'dividend' ? '入帳日期' : '交易日期' }}</label>
+                                <input type="date" v-model="transForm.date" class="zen-input">
+                            </div>
                             <div v-if="transForm.type !== 'dividend'" class="mt-2">
-                                <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1">股數</label>
+                                <div class="flex justify-between items-center mb-1">
+                                    <label class="block text-xs font-bold text-gray-500 dark:text-gray-400">股數</label>
+                                    <button v-if="transForm.type === 'sell' && transForm.currentShares > 0"
+                                        type="button"
+                                        @click="transForm.shares = transForm.currentShares"
+                                        class="text-[11px] px-2 py-0.5 rounded bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300 hover:bg-green-200 dark:hover:bg-green-800/60 font-medium transition">
+                                        全部 ({{ formatNumber(transForm.currentShares) }} 股)
+                                    </button>
+                                </div>
                                 <input type="number" step="any" v-model.number="transForm.shares" class="zen-input"
                                     placeholder="0">
                                 <div v-if="formErrors.shares" class="field-error">{{ formErrors.shares }}</div>
@@ -4300,13 +4340,18 @@
                                     ({{form.currency}})</label>
                                 <input type="number" step="any" v-model.number="transForm.totalAmount" class="zen-input"
                                     placeholder="含手續費/稅">
-                                <div class="text-xs text-gray-400 mt-1 text-right"
-                                    v-if="transForm.shares > 0 && transForm.totalAmount > 0">≈ 均價 {{
-                                    formatCurrency(transForm.totalAmount / transForm.shares, form.currency) }}</div>
-                            </div>
-                            <div v-if="transForm.type === 'dividend'" class="mt-2">
-                                <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1">入帳日期</label>
-                                <input type="date" v-model="transForm.date" class="zen-input">
+                                <div class="text-xs text-gray-400 mt-1 space-y-0.5 text-right"
+                                    v-if="transForm.shares > 0 && transForm.totalAmount > 0">
+                                    <div>本次均價 ≈ {{ formatCurrency(transForm.totalAmount / transForm.shares, form.currency) }}</div>
+                                    <div v-if="transForm.type === 'buy' && transForm.currentShares > 0" class="text-blue-500 dark:text-blue-400">
+                                        買後預估均價：{{ formatCurrency(calculateNewAvg(), form.currency) }}
+                                    </div>
+                                    <div v-if="transForm.type === 'sell' && transForm.currentAvg > 0"
+                                        :class="getPnlClass(transForm.totalAmount - transForm.shares * transForm.currentAvg)"
+                                        class="font-medium">
+                                        預估已實現損益：{{ (transForm.totalAmount - transForm.shares * transForm.currentAvg) >= 0 ? '+' : '' }}{{ formatCurrency(transForm.totalAmount - transForm.shares * transForm.currentAvg, form.currency) }}
+                                    </div>
+                                </div>
                             </div>
                             <div v-if="transForm.type === 'dividend'" class="mt-2">
                                 <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1">股息金額

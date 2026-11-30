@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v5.37.0</title>
+    <title>我的投資組合 | Portfolio v5.37.1</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -518,6 +518,14 @@
                                 <span v-if="showPrivacy" class="text-gray-700 dark:text-gray-200 font-medium">{{
                                     formatCurrency(grandTotalAssets, 'TWD') }}</span>
                                 <span v-else class="text-gray-300 dark:text-gray-600">****</span>
+                            </div>
+                            <!-- v5.37.1: 明確列出除台美股帳戶以外已計入總資產的項目，一眼就能核對帳目 -->
+                            <div v-if="futuresEquity !== 0 || mutualFundTotalValue > 0 || realEstateTotalMarket > 0"
+                                class="text-[11px] text-gray-400 dark:text-gray-400 leading-snug flex flex-wrap gap-x-2 gap-y-0.5">
+                                <span>另含：</span>
+                                <span v-if="futuresEquity !== 0">期貨權益 {{ showPrivacy ? formatCurrency(futuresEquity, 'TWD') : '****' }}</span>
+                                <span v-if="mutualFundTotalValue > 0">基金 {{ showPrivacy ? formatCurrency(mutualFundTotalValue, 'TWD') : '****' }}</span>
+                                <span v-if="realEstateTotalMarket > 0">房產 {{ showPrivacy ? formatCurrency(realEstateTotalMarket, 'TWD') : '****' }}</span>
                             </div>
 
                             <div class="flex justify-between text-sm">

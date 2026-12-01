@@ -27,6 +27,8 @@
 //   SNAPSHOT_MAX_DAYS    超過幾天就停止每天警告。預設 60
 //   IRIS_BOT_TOKEN       秘書「小艾」的 Telegram bot token；快照觸發看門狗警告只發給小艾，
 //                        不發往帳單聊天室（保持帳單聊天室只有信用卡帳單相關訊息）
+//   IRIS_CHAT_ID         選填。秘書「小艾」推播用的 chat id（當帳單改發到獨立私人頻道、
+//                        TELEGRAM_CHAT_ID 指向頻道時，用這個保留小艾的個人私聊；未設時退回 TELEGRAM_CHAT_ID）
 //   WATCHDOG_ONLY        設 "true" 只跑看門狗檢查，略過帳單到期提醒（供獨立雲端 watchdog.yml
 //                        使用，確保筆電整台離線時雲端仍會巡邏心跳，且不會重複發送帳單提醒）
 //   DRY_RUN              設 "true" 只檢查、不送出，日誌會多印「本來會送出幾行」
@@ -195,12 +197,13 @@ const main = async () => {
 
     if (snapAlert) {
         const irisToken = (process.env.IRIS_BOT_TOKEN || '').trim();
+        const irisChatId = (process.env.IRIS_CHAT_ID || '').trim() || chatId;
         if (dryRun) {
             console.log(`DRY_RUN：本來會送出一則快照觸發看門狗警告給小艾（筆電 ${snapStatus.days} 天沒觸發）`);
         } else if (!irisToken) {
             console.log('未設定 IRIS_BOT_TOKEN，略過快照觸發看門狗推播（不發往帳單聊天室）');
         } else {
-            await sendTelegram(irisToken, chatId, snapAlert);
+            await sendTelegram(irisToken, irisChatId, snapAlert);
             console.log('已送出快照觸發看門狗警告（小艾聊天室）');
         }
     }

@@ -52,6 +52,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           IRIS_BOT_TOKEN: ${{ secrets.IRIS_BOT_TOKEN }}
+          IRIS_CHAT_ID: ${{ secrets.IRIS_CHAT_ID }}
           # 看門狗已獨立移至 .github/workflows/watchdog.yml（純雲端排程），
           # 確保筆電整台離線時雲端仍會主動通報；這裡關掉避免筆電正常時一天推兩次重複告警。
           BILLBOT_WATCHDOG: 'false'
@@ -73,8 +74,14 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          IRIS_BOT_TOKEN: ${{ secrets.IRIS_BOT_TOKEN }}
+          IRIS_CHAT_ID: ${{ secrets.IRIS_CHAT_ID }}
         run: |
-          curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
-            --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
-            --data-urlencode "text=❌ 帳單提醒排程失敗了（GitHub Actions）。今天的提醒沒有送出，請到 repo 的 Actions 頁面看哪一步紅了。這則是固定訊息，不含執行內容。" \
-            -o /dev/null
+          ALERT_TOKEN="${IRIS_BOT_TOKEN:-$TELEGRAM_BOT_TOKEN}"
+          ALERT_CHAT="${IRIS_CHAT_ID:-$TELEGRAM_CHAT_ID}"
+          if [ -n "$ALERT_TOKEN" ] && [ -n "$ALERT_CHAT" ]; then
+            curl -sS -X POST "https://api.telegram.org/bot$ALERT_TOKEN/sendMessage" \
+              --data-urlencode "chat_id=$ALERT_CHAT" \
+              --data-urlencode "text=❌ 帳單提醒排程失敗了（GitHub Actions）。今天的提醒沒有送出，請到 repo 的 Actions 頁面看哪一步紅了。這則是固定訊息，不含執行內容。" \
+              -o /dev/null
+          fi

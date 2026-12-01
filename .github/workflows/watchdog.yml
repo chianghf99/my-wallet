@@ -45,6 +45,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           IRIS_BOT_TOKEN: ${{ secrets.IRIS_BOT_TOKEN }}
+          IRIS_CHAT_ID: ${{ secrets.IRIS_CHAT_ID }}
           WATCHDOG_ONLY: 'true'
           DRY_RUN: ${{ inputs.dry_run }}
         run: node bill-reminder.mjs
@@ -53,11 +54,13 @@ jobs:
         if: failure()
         env:
           IRIS_BOT_TOKEN: ${{ secrets.IRIS_BOT_TOKEN }}
+          IRIS_CHAT_ID: ${{ secrets.IRIS_CHAT_ID }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ -n "$IRIS_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+          TARGET_CHAT="${IRIS_CHAT_ID:-$TELEGRAM_CHAT_ID}"
+          if [ -n "$IRIS_BOT_TOKEN" ] && [ -n "$TARGET_CHAT" ]; then
             curl -sS -X POST "https://api.telegram.org/bot$IRIS_BOT_TOKEN/sendMessage" \
-              --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
+              --data-urlencode "chat_id=$TARGET_CHAT" \
               --data-urlencode "text=❌ 雲端看門狗排程失敗了（GitHub Actions）。請到 repo 的 Actions 頁面查看哪一步紅了。這則是固定訊息，不含執行內容。" \
               -o /dev/null
           fi

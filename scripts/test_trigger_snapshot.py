@@ -109,6 +109,12 @@ class TestTriggerSnapshot(unittest.TestCase):
             del store[(ts.KEYCHAIN_TG_SERVICE, 'iris_bot_token')]
             tok2, cid2, acc2 = ts.get_telegram_creds()
             self.assertEqual((tok2, cid2, acc2), (None, '999', None))
+
+            # 設定 iris_chat_id 時優先送到系統通知頻道
+            store[(ts.KEYCHAIN_TG_SERVICE, 'iris_bot_token')] = 'tok_iris'
+            store[(ts.KEYCHAIN_TG_SERVICE, 'iris_chat_id')] = '-100888'
+            tok3, cid3, acc3 = ts.get_telegram_creds()
+            self.assertEqual((tok3, cid3, acc3), ('tok_iris', '-100888', 'iris_bot_token'))
         finally:
             ts.keychain_get = orig
 

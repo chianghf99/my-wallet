@@ -135,9 +135,13 @@ def keychain_set(service, account, secret):
 
 def get_telegram_creds():
     """只讀取小艾（iris_bot_token），不混用帳單機器人的 bot_token。
+    chat_id 優先讀取系統通知專屬頻道（iris_chat_id），未設時退回個人 chat_id。
     回傳 (token, chat_id, which_account)。
     """
-    chat_id = keychain_get(KEYCHAIN_TG_SERVICE, 'chat_id')
+    chat_id = (
+        keychain_get(KEYCHAIN_TG_SERVICE, 'iris_chat_id')
+        or keychain_get(KEYCHAIN_TG_SERVICE, 'chat_id')
+    )
     tok = keychain_get(KEYCHAIN_TG_SERVICE, KEYCHAIN_TG_TOKEN_ACCOUNT)
     if tok:
         return tok, chat_id, KEYCHAIN_TG_TOKEN_ACCOUNT

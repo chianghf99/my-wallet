@@ -2935,13 +2935,36 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 const benchmarkInFlight = new Map();
                 let lastChartCtx = null;
 
-                // v6.0.0: 取得基準標的（0050.TW / VOO）的每日還原收盤價（含配息再投入與拆股還原）
-                // 抓一次涵蓋至少 5 年（或更早至 fromDate 前 14 天），同日寫入 localStorage 快取，
-                // 切換 1M / 3M / 6M / YTD / ALL 時秒開、不重複消耗 Yahoo API 額度。
+                // v6.0.2: 取得基準標的（0050.TW / VOO）的每日還原收盤價（含配息再投入與拆股還原）
+                // 修正 v6.0.0 快取僅比對 fetchedDate === today 的問題：若凌晨開盤前抓過一次，
+                // 當天收盤後仍會命中舊快取而缺少今日收盤價（導致今日與昨日模擬淨值相同）。
+                // 改用 fetchedAt + 報價最新日期判斷：
+                //   - 純過去區間（toDate < today 且已涵蓋）：快取 12 小時
+                //   - 台股已涵蓋今日且抓於台北 14:00 之後（已收盤定案）：快取 6 小時
+                //   - 其餘（開盤前、盤中、或尚未涵蓋今日）：快取 5 分鐘，確保收盤後自動更新
                 const fetchBenchmarkHistory = async (symbol, fromDate, toDate) => {
                     const today = getLocalDate();
-                    const cacheKey = `mywallet_bench_${symbol}_v1`;
-                    const checkHit = (entry) => entry && entry.fetchedDate === today && Array.isArray(entry.series) && entry.series.length >= 2 && entry.coveredFrom <= fromDate;
+                    const cacheKey = `mywallet_bench_${symbol}_v2`;
+                    const isTwSymbol = symbol.endsWith('.TW') || symbol.endsWith('.TWO');
+                    const isAfterTwClose = (tsMs) => {
+                        const parts = new Intl.DateTimeFormat('en-GB', {
+                            timeZone: 'Asia/Taipei', hour: '2-digit', hour12: false
+                        }).formatToParts(new Date(tsMs));
+                        const h = Number((parts.find(p => p.type === 'hour') || {}).value);
+                        return isFinite(h) && h >= 14 && h < 24;
+                    };
+                    const checkHit = (entry) => {
+                        if (!entry || !Array.isArray(entry.series) || entry.series.length < 2) return false;
+                        if (!isFinite(entry.fetchedAt) || entry.coveredFrom > fromDate) return false;
+                        const ageMs = Date.now() - entry.fetchedAt;
+                        if (ageMs < 0) return false;
+                        const lastDate = entry.series[entry.series.length - 1].date;
+                        if (toDate < today && lastDate >= toDate) return ageMs < 12 * 3600 * 1000;
+                        if (isTwSymbol && lastDate >= today && entry.fetchedDate === today && isAfterTwClose(entry.fetchedAt)) {
+                            return ageMs < 6 * 3600 * 1000;
+                        }
+                        return ageMs < 5 * 60 * 1000;
+                    };
 
                     const mem = benchmarkMemCache.get(symbol);
                     if (checkHit(mem)) return mem.series;
@@ -2966,7 +2989,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const p1Ms = Math.min(isFinite(fromMs) ? fromMs - 14 * 86400000 : fiveYearsAgoMs, fiveYearsAgoMs);
                         const p1 = Math.max(0, Math.floor(p1Ms / 1000));
                         const p2 = Math.floor((Date.now() + 2 * 86400000) / 1000);
-                        const fallbackTz = symbol.endsWith('.TW') || symbol.endsWith('.TWO') ? 'Asia/Taipei' : 'America/New_York';
+                        const fallbackTz = isTwSymbol ? 'Asia/Taipei' : 'America/New_York';
                         const hosts = ['query2.finance.yahoo.com', 'query1.finance.yahoo.com'];
 
                         for (const host of hosts) {
@@ -2976,10 +2999,10 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 if (resp.status === 429 || !resp.ok) continue;
                                 const json = JSON.parse(await resp.text());
                                 if (json && json.chart && json.chart.error) return null;
-                                const series = parseYahooHistory(json, fallbackTz);
+                                const series = parseYahooHistory(json, fallbackTz, isTwSymbol ? 0 : 1);
                                 if (series.length >= 2) {
                                     const coveredFrom = fromDate < series[0].date ? fromDate : series[0].date;
-                                    const entry = { fetchedDate: today, coveredFrom, series };
+                                    const entry = { fetchedDate: today, fetchedAt: Date.now(), coveredFrom, series };
                                     benchmarkMemCache.set(symbol, entry);
                                     try { localStorage.setItem(cacheKey, JSON.stringify(entry)); } catch (_) { /* quota 滿則只用記憶體 */ }
                                     return series;

@@ -395,6 +395,19 @@ expect('parseYahooHistory 優先採用 adjclose', parsedHist[0].price, 50);
 expect('parseYahooHistory 同日取最新一筆', parsedHist[1].price, 55);
 expect('parseYahooHistory adjclose 為 null 時退回 close', parsedHist[2].price, 60);
 
+// 美股對齊台北收盤日（shiftDays=1）：美東 11/30 收盤（台北 12/01 清晨）應對齊到 2026-12-01
+const fakeUsYahooJson = {
+    chart: {
+        result: [{
+            meta: { exchangeTimezoneName: 'America/New_York' },
+            timestamp: [Math.floor(Date.UTC(2026, 10, 30, 14, 30, 0) / 1000)], // 2026-11-30 09:30 EST
+            indicators: { adjclose: [{ adjclose: [550] }], quote: [{ close: [550] }] }
+        }]
+    }
+};
+const parsedUsShifted = parseYahooHistory(fakeUsYahooJson, 'America/New_York', 1);
+expect('parseYahooHistory shiftDays=1 跨月對齊台北收盤日 2026-12-01', parsedUsShifted[0].date, '2026-12-01');
+
 // 模擬情境 1：無現金流，基準從 100 漲到 120 (+20%)，使用者從 100萬漲到 130萬 (+30%)
 const simBasic = calcBenchmarkSimulation(
     [

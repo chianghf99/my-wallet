@@ -457,9 +457,10 @@ export const calcTwr = (series = [], flows = []) => {
  *
  * @param {object} json Yahoo v8 chart JSON
  * @param {string} [fallbackTz='Asia/Taipei'] 無法取得交易所時區時的預設時區
+ * @param {number} [shiftDays=0] 日期平移天數（美股收盤為台北次日清晨 04:00–05:00，傳 1 可對齊台北 14:30 每日快照）
  * @returns {Array<{date: string, price: number}>}
  */
-export const parseYahooHistory = (json, fallbackTz = 'Asia/Taipei') => {
+export const parseYahooHistory = (json, fallbackTz = 'Asia/Taipei', shiftDays = 0) => {
     const result = json && json.chart && Array.isArray(json.chart.result) ? json.chart.result[0] : null;
     if (!result || !Array.isArray(result.timestamp)) return [];
     const tz = (result.meta && result.meta.exchangeTimezoneName) || fallbackTz;
@@ -467,6 +468,16 @@ export const parseYahooHistory = (json, fallbackTz = 'Asia/Taipei') => {
     const close = result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close;
 
     const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const shiftYmd = (ymd) => {
+        if (!shiftDays) return ymd;
+        const ms = parseDateUtcMs(ymd);
+        if (ms === null) return ymd;
+        const d = new Date(ms + shiftDays * 86400000);
+        const y = d.getUTCFullYear();
+        const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const day = String(d.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    };
     const byDate = new Map();
     for (let i = 0; i < result.timestamp.length; i++) {
         const ts = result.timestamp[i];
@@ -477,7 +488,7 @@ export const parseYahooHistory = (json, fallbackTz = 'Asia/Taipei') => {
             ? Number(rawAdj)
             : ((rawClose !== null && rawClose !== undefined && isFinite(Number(rawClose)) && Number(rawClose) > 0) ? Number(rawClose) : null);
         if (price === null) continue;
-        const ymd = fmt.format(new Date(ts * 1000));
+        const ymd = shiftYmd(fmt.format(new Date(ts * 1000)));
         byDate.set(ymd, price);
     }
     return Array.from(byDate.entries())

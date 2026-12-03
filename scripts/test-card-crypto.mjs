@@ -149,13 +149,12 @@ try {
 } catch (e) { wrongPinWrapRejected = true; }
 expect('錯誤 PIN 無法解出合法主金鑰', wrongPinWrapRejected, true);
 
-// 備份匯出與雲端上傳區塊絕不可包含包裹密文或包裹 salt（否則連同 app_pin_hash 外洩時強度退化為 6 碼 PIN）
+// 備份匯出與雲端上傳區塊絕不可包含包裹密文、包裹 salt 或生物辨識綁定資料
 const backupBlock = grab(/const backupData = \{([\s\S]*?)\};/, 'exportBackup 的 backupData') || '';
 const cloudSaveBlock = grab(/const dataToSave = \{([\s\S]*?)\};/, 'triggerSync 的 dataToSave') || '';
-expect('匯出備份檔不含包裹主金鑰或包裹 salt',
-    /app_master_key_wrapped|MASTER_KEY_WRAPPED|app_pin_wrap_salt|PIN_WRAP_SALT_KEY/.test(backupBlock), false);
-expect('雲端同步資料不含包裹主金鑰或包裹 salt',
-    /app_master_key_wrapped|MASTER_KEY_WRAPPED|app_pin_wrap_salt|PIN_WRAP_SALT_KEY/.test(cloudSaveBlock), false);
+const localOnlyPattern = /app_master_key_wrapped|MASTER_KEY_WRAPPED|app_pin_wrap_salt|PIN_WRAP_SALT_KEY|app_bio_unlock_v1|BIO_CONFIG_KEY/;
+expect('匯出備份檔不含本機包裹金鑰或生物辨識材料', localOnlyPattern.test(backupBlock), false);
+expect('雲端同步資料不含本機包裹金鑰或生物辨識材料', localOnlyPattern.test(cloudSaveBlock), false);
 
 console.log(failures ? `\n❌ ${failures} 項不一致` : '\n全部通過：金鑰參數未被更動，既有密文仍解得開');
 if (typeof process !== 'undefined' && process.exit) process.exit(failures ? 1 : 0);

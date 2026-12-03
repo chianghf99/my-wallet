@@ -166,23 +166,31 @@
         <span>{{ toastMessage }}</span>
     </div>
     <!-- PIN Overlay -->
-    <div v-if="isLocked" class="fixed inset-0 z-[10000] bg-gray-50 dark:bg-slate-900 flex flex-col justify-center items-center">
-        <div class="mb-8 text-center">
-            <div class="mb-4 inline-block p-4 rounded-3xl bg-indigo-50 dark:bg-indigo-900/30">
+    <div v-if="isLocked" class="fixed inset-0 z-[10000] bg-gray-50 dark:bg-slate-900 flex flex-col justify-center items-center px-4">
+        <div class="mb-6 text-center">
+            <div class="mb-3 inline-block p-4 rounded-3xl bg-indigo-50 dark:bg-indigo-900/30">
                 <i class="fas fa-shield-alt fa-3x text-indigo-500"></i>
             </div>
             <h2 class="text-2xl font-extrabold text-slate-800 dark:text-slate-100">歡迎回來</h2>
-            <p class="text-slate-500 dark:text-slate-400">請輸入 6 位數安全密碼</p>
+            <p class="text-slate-500 dark:text-slate-400 text-sm">{{ isBiometricEnabled && isBiometricSupported ? '可使用指紋／生物辨識或輸入 6 位數密碼' : '請輸入 6 位數安全密碼' }}</p>
         </div>
+
+        <button v-if="isBiometricEnabled && isBiometricSupported"
+                @click="unlockWithBiometric({ silentOnCancel: false })"
+                :disabled="bioBusy"
+                class="w-72 mb-6 py-3.5 px-5 rounded-2xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-60 text-white font-black shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2.5 active:scale-95 transition-all">
+            <i class="fas fa-fingerprint text-lg"></i>
+            <span>{{ bioBusy ? '驗證中...' : '指紋 / 生物辨識解鎖' }}</span>
+        </button>
         
-        <div class="flex gap-4 mb-12">
+        <div class="flex gap-4" :class="isBiometricEnabled && isBiometricSupported ? 'mb-6' : 'mb-10'">
             <div v-for="i in 6" :key="i" 
                  class="w-4 h-4 rounded-full border-2 border-indigo-200 dark:border-indigo-800 transition-all duration-300"
                  :class="{'bg-indigo-500 border-indigo-500 scale-125 shadow-[0_0_10px_rgba(99,102,241,0.5)]': pinBuffer.length >= i}">
             </div>
         </div>
         
-        <div class="grid grid-cols-3 gap-6 w-72">
+        <div class="grid grid-cols-3 gap-5 w-72">
             <button v-for="n in 9" :key="n" @click="pressKey(n)" class="key-btn w-20 h-20 rounded-full glass flex items-center justify-center text-2xl font-bold text-slate-700 dark:text-slate-200">
                 {{ n }}
             </button>
@@ -614,6 +622,33 @@
                                         <button v-if="isPinSet" @click="removePin" class="py-4 px-6 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/20 dark:hover:bg-rose-950/40 text-rose-500 font-black rounded-2xl active:scale-95 transition-all">
                                             關閉密碼鎖
                                         </button>
+                                    </div>
+
+                                    <!-- v5.19.0: 本機生物辨識解鎖（與各裝置獨立綁定，不跨裝置同步） -->
+                                    <div v-if="isPinSet && isBiometricSupported" class="pt-4 mt-4 border-t border-slate-200/70 dark:border-slate-700/60 space-y-3">
+                                        <div class="flex items-center justify-between">
+                                            <div class="flex items-center gap-2.5">
+                                                <i class="fas fa-fingerprint text-indigo-500 text-lg"></i>
+                                                <div>
+                                                    <div class="text-sm font-black text-slate-800 dark:text-white">指紋 / 生物辨識解鎖</div>
+                                                    <div class="text-[11px] text-slate-400">僅綁定這台裝置（Android 指紋、Touch ID、Face ID、Windows Hello）</div>
+                                                </div>
+                                            </div>
+                                            <span class="text-xs font-bold shrink-0" :class="isBiometricEnabled ? 'text-emerald-500' : 'text-slate-400'">
+                                                {{ isBiometricEnabled ? '已啟用' : '未啟用' }}
+                                            </span>
+                                        </div>
+                                        <div class="flex gap-2">
+                                            <button @click="enableBiometric" :disabled="bioBusy"
+                                                    class="flex-1 py-3 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-60 text-white font-black text-sm rounded-2xl shadow-md active:scale-95 transition-all flex items-center justify-center gap-2">
+                                                <i class="fas fa-fingerprint"></i>
+                                                <span>{{ isBiometricEnabled ? '重新綁定指紋' : '啟用指紋 / 生物辨識' }}</span>
+                                            </button>
+                                            <button v-if="isBiometricEnabled" @click="disableBiometric"
+                                                    class="py-3 px-5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-black text-sm rounded-2xl active:scale-95 transition-all">
+                                                停用
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -1126,6 +1161,11 @@ createApp({
         ];
 
         const changelog = [
+            { version: 'v5.19.0', date: '2026-12-03', items: [
+                '新增：本機指紋／生物辨識快速解鎖（WebAuthn，支援 Android 指紋、Mac Touch ID、iPhone Face ID、Windows Hello）。於「系統設定 → 安全鎖」啟用後，開啟網頁會自動喚起系統指紋／刷臉視窗（若行動瀏覽器要求手勢，點一下鎖定畫面的指紋按鈕即可），驗證通過 0.3 秒直達帳單頁。',
+                '架構：每台裝置獨立綁定、互不覆蓋 —— 有指紋的手機壓指紋，沒指紋或闔蓋外接螢幕的電腦照常敲 6 碼數字鍵盤；手指濕或按取消時隨時可退回按 6 碼 PIN。',
+                '安全性：優先採用 WebAuthn PRF 硬體安全晶片派生金鑰加密本機主金鑰；未於建立時回傳 PRF 的平台則自動退回 IndexedDB 不可匯出（extractable: false）的 WebCrypto AES-GCM 金鑰，設定與解鎖皆只需掃描一次指紋，且所有生物辨識材料一律不上傳雲端、不寫入備份檔。'
+            ] },
             { version: 'v5.18.0', date: '2026-12-03', items: [
                 '調整：解決每次重開分頁或手機 PWA 都要連打「6 碼 PIN ＋ 長加密密碼」兩道鎖的問題。主金鑰改以本機專屬隨機 salt ＋ 你的 6 碼 PIN 經 PBKDF2 加密包裹後存入 localStorage（app_master_key_wrapped），升級後只需輸入最後一次加密密碼完成本機綁定，之後無論關分頁或重開 App 都只需按 1 道 6 碼 PIN。',
                 '安全性：硬碟 localStorage 裡不再存明文主金鑰；PIN 雜湊、包裹用 salt 與包裹密文皆不上傳雲端，後兩者亦不寫入匯出備份檔 —— 雲端或備份檔外洩時，攻擊者面對的仍是完整的 21 萬次長密碼。修改 6 碼 PIN 時會自動以新 PIN 重包金鑰；別台裝置更換長密碼時，本機同步偵測到驗證樣本變更也會自動清除舊包裹並提示重新綁定。',
@@ -1512,6 +1552,7 @@ createApp({
                             _sessionKey.value = '';
                             try { sessionStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
                             try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
+                            clearBiometricConfig();
                             if (!isLocked.value) showUnlockPassphrase.value = true;
                         }
                         // 確保資料結構正確才套用
@@ -1683,7 +1724,11 @@ createApp({
                     const wrapped = encryptField(k, _currentWrapKey);
                     if (wrapped) localStorage.setItem(MASTER_KEY_WRAPPED, wrapped);
                 } catch (e) {}
+            } else {
+                // 例如今天是用生物辨識登入（未輸入 PIN，無 _currentWrapKey）後更改了主密碼：移除舊 PIN 包裹以便下次重綁
+                try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
             }
+            syncBiometricWrappedKey(k);
         };
 
         // 傳入剛驗證通過的 6 碼 PIN：記下 _currentWrapKey 並嘗試解開本機包裹的主金鑰；
@@ -1715,9 +1760,317 @@ createApp({
             return null;
         };
 
-        // 全數清除（含 v5.14.0 之前的明文快取與 v5.18.0 的包裹金鑰）。
+        // --- v5.19.0: WebAuthn 本機指紋／生物辨識解鎖（Android 指紋 / Touch ID / Face ID / Windows Hello）---
+        // 1. 純本機綁定（platform authenticator），設定與密文只存這台裝置的瀏覽器，不上雲端亦不進備份檔。
+        // 2. 雙軌金鑰保護：建立憑證時若硬體直接回傳 PRF 派生值，以 SHA-256(PRF) 當包裹金鑰；
+        //    若平台未於建立時回傳 PRF（部分 iOS / Android GPM / Windows 版本），自動退回 IndexedDB 儲存
+        //    不可匯出（extractable: false）的 WebCrypto AES-GCM 金鑰，解鎖前強制通過系統生物辨識（UV required）。
+        const BIO_CONFIG_KEY = 'app_bio_unlock_v1';
+        const BIO_IDB_NAME = 'mywallet_bio_keystore';
+        const BIO_IDB_STORE = 'keys';
+        const BIO_IDB_ITEM = 'bio_aes_key';
+        let _currentBioPrfKey = '';
+
+        const isBiometricSupported = ref(
+            typeof window !== 'undefined' &&
+            !!window.isSecureContext &&
+            typeof window.PublicKeyCredential !== 'undefined' &&
+            typeof navigator !== 'undefined' &&
+            !!navigator.credentials
+        );
+        const isBiometricEnabled = ref((() => {
+            try { return !!localStorage.getItem(BIO_CONFIG_KEY); } catch (e) { return false; }
+        })());
+        const bioBusy = ref(false);
+
+        const bytesToB64Url = (bytes) => {
+            let bin = '';
+            const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+            for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+            return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        };
+
+        const b64UrlToBytes = (str) => {
+            const pad = str.replace(/-/g, '+').replace(/_/g, '/');
+            const bin = atob(pad + '==='.slice((pad.length + 3) % 4));
+            const out = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+        };
+
+        const sha256HexFromBuffer = async (buf) => {
+            const digest = await crypto.subtle.digest('SHA-256', buf);
+            return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+        };
+
+        const openBioKeyStore = () => new Promise((resolve, reject) => {
+            if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB 不可用'));
+            const req = indexedDB.open(BIO_IDB_NAME, 1);
+            req.onupgradeneeded = () => {
+                const dbRef = req.result;
+                if (!dbRef.objectStoreNames.contains(BIO_IDB_STORE)) dbRef.createObjectStore(BIO_IDB_STORE);
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('IndexedDB 開啟失敗'));
+        });
+
+        const idbPutBioKey = async (cryptoKey) => {
+            const dbRef = await openBioKeyStore();
+            return new Promise((resolve, reject) => {
+                const tx = dbRef.transaction(BIO_IDB_STORE, 'readwrite');
+                tx.objectStore(BIO_IDB_STORE).put(cryptoKey, BIO_IDB_ITEM);
+                tx.oncomplete = () => { dbRef.close(); resolve(); };
+                tx.onerror = () => { dbRef.close(); reject(tx.error); };
+            });
+        };
+
+        const idbGetBioKey = async () => {
+            const dbRef = await openBioKeyStore();
+            return new Promise((resolve, reject) => {
+                const tx = dbRef.transaction(BIO_IDB_STORE, 'readonly');
+                const req = tx.objectStore(BIO_IDB_STORE).get(BIO_IDB_ITEM);
+                req.onsuccess = () => { dbRef.close(); resolve(req.result || null); };
+                req.onerror = () => { dbRef.close(); reject(req.error); };
+            });
+        };
+
+        const idbClearBioKey = async () => {
+            if (typeof indexedDB === 'undefined') return;
+            try {
+                const dbRef = await openBioKeyStore();
+                await new Promise((resolve) => {
+                    const tx = dbRef.transaction(BIO_IDB_STORE, 'readwrite');
+                    tx.objectStore(BIO_IDB_STORE).delete(BIO_IDB_ITEM);
+                    tx.oncomplete = () => { dbRef.close(); resolve(); };
+                    tx.onerror = () => { dbRef.close(); resolve(); };
+                });
+            } catch (e) {}
+        };
+
+        const clearBiometricConfig = () => {
+            _currentBioPrfKey = '';
+            try { localStorage.removeItem(BIO_CONFIG_KEY); } catch (e) {}
+            isBiometricEnabled.value = false;
+            idbClearBioKey();
+        };
+
+        const syncBiometricWrappedKey = async (k) => {
+            if (!k || !isBiometricEnabled.value) return;
+            let cfg;
+            try { cfg = JSON.parse(localStorage.getItem(BIO_CONFIG_KEY) || 'null'); } catch (e) { cfg = null; }
+            if (!cfg) return;
+            try {
+                if (cfg.mode === 'prf' && _currentBioPrfKey) {
+                    cfg.wrappedKey = encryptField(k, _currentBioPrfKey);
+                    localStorage.setItem(BIO_CONFIG_KEY, JSON.stringify(cfg));
+                    return;
+                }
+                if (cfg.mode === 'idb') {
+                    const aesKey = await idbGetBioKey();
+                    if (aesKey) {
+                        const iv = crypto.getRandomValues(new Uint8Array(12));
+                        const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, new TextEncoder().encode(k));
+                        cfg.iv = bytesToB64Url(iv);
+                        cfg.ct = bytesToB64Url(new Uint8Array(ctBuf));
+                        localStorage.setItem(BIO_CONFIG_KEY, JSON.stringify(cfg));
+                        return;
+                    }
+                }
+                clearBiometricConfig();
+                showToast('加密密碼已變更，請至安全鎖重新啟用一次指紋解鎖');
+            } catch (e) {
+                clearBiometricConfig();
+            }
+        };
+
+        const enableBiometric = async () => {
+            if (!isBiometricSupported.value) {
+                alert('此瀏覽器或連線環境不支援 WebAuthn 生物辨識（需使用 HTTPS 或 localhost）。');
+                return;
+            }
+            if (!isPinSet.value) {
+                alert('請先設定 6 位數安全密碼作為備援，再啟用指紋／生物辨識。');
+                return;
+            }
+            if (!_sessionKey.value) {
+                alert('請先完成目前裝置的解鎖，再啟用指紋／生物辨識。');
+                return;
+            }
+            if (bioBusy.value) return;
+            bioBusy.value = true;
+            try {
+                if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+                    const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+                    if (!available) {
+                        alert('這台裝置未偵測到內建的指紋、Touch ID、Face ID 或 Windows Hello 驗證器（或系統尚未設定螢幕鎖與指紋）。');
+                        return;
+                    }
+                }
+                const challenge = crypto.getRandomValues(new Uint8Array(32));
+                const userId = crypto.getRandomValues(new Uint8Array(16));
+                const prfSalt = crypto.getRandomValues(new Uint8Array(32));
+
+                const cred = await navigator.credentials.create({
+                    publicKey: {
+                        challenge,
+                        rp: { name: '卡片管家 Pro' },
+                        user: {
+                            id: userId,
+                            name: 'mywallet-card-local',
+                            displayName: '卡片管家本機解鎖'
+                        },
+                        pubKeyCredParams: [
+                            { alg: -7, type: 'public-key' },
+                            { alg: -257, type: 'public-key' }
+                        ],
+                        authenticatorSelection: {
+                            authenticatorAttachment: 'platform',
+                            userVerification: 'required',
+                            residentKey: 'preferred'
+                        },
+                        timeout: 60000,
+                        extensions: {
+                            prf: { eval: { first: prfSalt } }
+                        }
+                    }
+                });
+
+                if (!cred || !cred.rawId) throw new Error('未取得驗證憑證');
+                const credId = bytesToB64Url(new Uint8Array(cred.rawId));
+                const transports = (cred.response && typeof cred.response.getTransports === 'function')
+                    ? cred.response.getTransports()
+                    : ['internal'];
+                const ext = typeof cred.getClientExtensionResults === 'function' ? cred.getClientExtensionResults() : {};
+                const prfOut = ext && ext.prf && ext.prf.results && ext.prf.results.first;
+
+                if (prfOut) {
+                    const prfKey = await sha256HexFromBuffer(prfOut);
+                    _currentBioPrfKey = prfKey;
+                    const wrappedKey = encryptField(_sessionKey.value, prfKey);
+                    localStorage.setItem(BIO_CONFIG_KEY, JSON.stringify({
+                        mode: 'prf',
+                        credId,
+                        transports,
+                        prfSalt: bytesToB64Url(prfSalt),
+                        wrappedKey
+                    }));
+                } else {
+                    const aesKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+                    await idbPutBioKey(aesKey);
+                    const iv = crypto.getRandomValues(new Uint8Array(12));
+                    const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, new TextEncoder().encode(_sessionKey.value));
+                    localStorage.setItem(BIO_CONFIG_KEY, JSON.stringify({
+                        mode: 'idb',
+                        credId,
+                        transports,
+                        iv: bytesToB64Url(iv),
+                        ct: bytesToB64Url(new Uint8Array(ctBuf))
+                    }));
+                }
+                isBiometricEnabled.value = true;
+                showToast('✅ 指紋／生物辨識解鎖已啟用');
+            } catch (err) {
+                if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+                    showToast('已取消設定生物辨識');
+                } else {
+                    console.error('[Biometric] Enable failed:', err);
+                    alert('啟用生物辨識失敗：' + (err && err.message ? err.message : String(err)));
+                }
+            } finally {
+                bioBusy.value = false;
+            }
+        };
+
+        const disableBiometric = () => {
+            if (!confirm('確定要停用這台裝置的指紋／生物辨識解鎖嗎？（6 位數 PIN 密碼鎖仍會保留）')) return;
+            clearBiometricConfig();
+            showToast('已停用生物辨識解鎖');
+        };
+
+        const unlockWithBiometric = async ({ silentOnCancel = false } = {}) => {
+            if (!isLocked.value || !isBiometricEnabled.value || !isBiometricSupported.value || bioBusy.value) return;
+            let cfg;
+            try { cfg = JSON.parse(localStorage.getItem(BIO_CONFIG_KEY) || 'null'); } catch (e) { cfg = null; }
+            if (!cfg || !cfg.credId) {
+                clearBiometricConfig();
+                return;
+            }
+            bioBusy.value = true;
+            try {
+                const allowCred = { id: b64UrlToBytes(cfg.credId), type: 'public-key' };
+                if (Array.isArray(cfg.transports) && cfg.transports.length) {
+                    allowCred.transports = cfg.transports;
+                }
+                const publicKey = {
+                    challenge: crypto.getRandomValues(new Uint8Array(32)),
+                    allowCredentials: [allowCred],
+                    userVerification: 'required',
+                    timeout: 60000
+                };
+                if (cfg.mode === 'prf' && cfg.prfSalt) {
+                    publicKey.extensions = { prf: { eval: { first: b64UrlToBytes(cfg.prfSalt) } } };
+                }
+
+                const assertion = await navigator.credentials.get({ publicKey });
+                if (!assertion) throw new Error('未完成驗證');
+
+                let unwrapped = '';
+                if (cfg.mode === 'prf') {
+                    const ext = typeof assertion.getClientExtensionResults === 'function' ? assertion.getClientExtensionResults() : {};
+                    const prfOut = ext && ext.prf && ext.prf.results && ext.prf.results.first;
+                    if (!prfOut) throw new Error('驗證器未回傳硬體派生金鑰');
+                    const prfKey = await sha256HexFromBuffer(prfOut);
+                    _currentBioPrfKey = prfKey;
+                    unwrapped = decryptField(cfg.wrappedKey, prfKey);
+                } else {
+                    const aesKey = await idbGetBioKey();
+                    if (!aesKey) throw new Error('找不到本機生物辨識金鑰');
+                    const plainBuf = await crypto.subtle.decrypt(
+                        { name: 'AES-GCM', iv: b64UrlToBytes(cfg.iv) },
+                        aesKey,
+                        b64UrlToBytes(cfg.ct)
+                    );
+                    unwrapped = new TextDecoder().decode(plainBuf);
+                }
+
+                const keyValid = encryptionMode.value === 'passphrase'
+                    ? isValidMasterKey(unwrapped)
+                    : (typeof unwrapped === 'string' && /^[0-9a-f]{64}$/.test(unwrapped));
+
+                if (!keyValid) {
+                    clearBiometricConfig();
+                    if (encryptionMode.value === 'passphrase' && verifyKeyCheck(unwrapped) === false) {
+                        try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
+                        showToast('加密密碼已於其他裝置更新，請輸入 6 碼 PIN 重新綁定');
+                    } else if (!silentOnCancel) {
+                        showToast('生物辨識金鑰已失效，請先用 6 碼 PIN 解鎖後重新啟用');
+                    }
+                    return;
+                }
+
+                _sessionKey.value = unwrapped;
+                try { sessionStorage.setItem(MASTER_KEY_CACHE, unwrapped); } catch (e) {}
+                pinBuffer.value = '';
+                isLocked.value = false;
+                migrateCardFields(unwrapped);
+            } catch (err) {
+                if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+                    // 使用者手動取消，或行動瀏覽器攔截無手勢的自動彈窗：不打擾，留給按鈕或 PIN 處理
+                } else {
+                    console.warn('[Biometric] Unlock error:', err);
+                    if (!silentOnCancel) {
+                        showToast('生物辨識暫時無法使用，請以 6 碼 PIN 解鎖');
+                    }
+                }
+            } finally {
+                bioBusy.value = false;
+            }
+        };
+
+        // 全數清除（含 v5.14.0 之前的明文快取、v5.18.0 的包裹金鑰與 v5.19.0 的生物辨識金鑰）。
         const clearMasterKeyCache = () => {
             _currentWrapKey = '';
+            clearBiometricConfig();
             try { sessionStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
             try { localStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
             try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
@@ -1981,6 +2334,7 @@ createApp({
                 localStorage.removeItem('app_pin_salt');
                 localStorage.removeItem('app_pin');
                 _sessionKey.value = newKey;
+                syncBiometricWrappedKey(newKey);
                 isPinSet.value = true;
                 showToast('密碼已設定');
                 newPin.value = "";
@@ -3052,6 +3406,11 @@ createApp({
             checkLock();
             initFirebase();
             window.addEventListener('keydown', handleGlobalKeydown);
+            // 若這台裝置已啟用生物辨識，開頁自動嘗試喚起系統指紋／刷臉視窗；
+            // 若行動瀏覽器要求使用者手勢（User Gesture）而攔截，會安靜退回等待點擊畫面的指紋按鈕或按 PIN。
+            if (isLocked.value && isBiometricEnabled.value && isBiometricSupported.value) {
+                setTimeout(() => unlockWithBiometric({ silentOnCancel: true }), 120);
+            }
         });
 
         onUnmounted(() => {
@@ -3115,7 +3474,8 @@ createApp({
             commonBanksList, startAddBill, associatedCard, onBillNameInput, getCardOrgIcon, getBillCardInfo,
             exportBackup, importBackup, getOfficialBankName, getTicketBadgeClass, getTicketIcon, quickAddCardForBank,
             encryptionMode, showUnlockPassphrase, unlockPassphraseInput, pendingPassphraseKey, masterPassphrase, masterPassphraseConfirm,
-            setupPassphrase, unlockWithPassphrase, getCardAddress, toggleCardFlip, maskAmount, getCardExpiry
+            setupPassphrase, unlockWithPassphrase, getCardAddress, toggleCardFlip, maskAmount, getCardExpiry,
+            isBiometricSupported, isBiometricEnabled, bioBusy, enableBiometric, disableBiometric, unlockWithBiometric
         };
     }
 }).mount('#app');

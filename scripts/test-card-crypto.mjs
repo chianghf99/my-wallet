@@ -23,7 +23,7 @@
 // （這支會 import node:crypto，所以不像另外兩支可以用 jsc 跑）
 
 import { readFileSync } from 'node:fs';
-import { pbkdf2Sync, createDecipheriv, createHash } from 'node:crypto';
+import { pbkdf2Sync, createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -124,6 +124,38 @@ let wrongKeyRejected = false;
 try { cryptoJsDecrypt(GOLDEN[0].ct, PASS_KEY); } catch (e) { wrongKeyRejected = true; }
 if (wrongKeyRejected) console.log('✅ 錯誤金鑰無法解開黃金樣本');
 else { failures++; console.log('❌ 錯誤金鑰竟然解開了黃金樣本'); }
+
+// --- 4. v5.18.0：本機 PIN 包裹主金鑰（Key Wrapping）參數與不外洩約束 ---
+expect('PIN 包裹金鑰迭代次數未被更動',
+    grab(/const derivePinWrapKey = \(pin, salt\) => \{[\s\S]*?iterations: (\d+)/, 'derivePinWrapKey 的 iterations'), '10000');
+
+const cryptoJsEncrypt = (plainUtf8, passphrase) => {
+    const salt = randomBytes(8);
+    const { key, iv } = evpBytesToKey(passphrase, salt);
+    const c = createCipheriv('aes-256-cbc', key, iv);
+    const body = Buffer.concat([c.update(plainUtf8, 'utf8'), c.final()]);
+    return Buffer.concat([Buffer.from('Salted__', 'utf8'), salt, body]).toString('base64');
+};
+
+const wrapKey1 = pbkdf2Sync('123456', 'DEVICE-WRAP-SALT-1', 10000, 32, 'sha1').toString('hex');
+const wrapKey2 = pbkdf2Sync('654321', 'DEVICE-WRAP-SALT-1', 10000, 32, 'sha1').toString('hex');
+const wrappedMaster = cryptoJsEncrypt(PASS_KEY, wrapKey1);
+expect('正確 PIN 可解開包裹並還原完整 64 碼主金鑰', cryptoJsDecrypt(wrappedMaster, wrapKey1), PASS_KEY);
+
+let wrongPinWrapRejected = false;
+try {
+    const out = cryptoJsDecrypt(wrappedMaster, wrapKey2);
+    if (!/^[0-9a-f]{64}$/.test(out)) wrongPinWrapRejected = true;
+} catch (e) { wrongPinWrapRejected = true; }
+expect('錯誤 PIN 無法解出合法主金鑰', wrongPinWrapRejected, true);
+
+// 備份匯出與雲端上傳區塊絕不可包含包裹密文或包裹 salt（否則連同 app_pin_hash 外洩時強度退化為 6 碼 PIN）
+const backupBlock = grab(/const backupData = \{([\s\S]*?)\};/, 'exportBackup 的 backupData') || '';
+const cloudSaveBlock = grab(/const dataToSave = \{([\s\S]*?)\};/, 'triggerSync 的 dataToSave') || '';
+expect('匯出備份檔不含包裹主金鑰或包裹 salt',
+    /app_master_key_wrapped|MASTER_KEY_WRAPPED|app_pin_wrap_salt|PIN_WRAP_SALT_KEY/.test(backupBlock), false);
+expect('雲端同步資料不含包裹主金鑰或包裹 salt',
+    /app_master_key_wrapped|MASTER_KEY_WRAPPED|app_pin_wrap_salt|PIN_WRAP_SALT_KEY/.test(cloudSaveBlock), false);
 
 console.log(failures ? `\n❌ ${failures} 項不一致` : '\n全部通過：金鑰參數未被更動，既有密文仍解得開');
 if (typeof process !== 'undefined' && process.exit) process.exit(failures ? 1 : 0);

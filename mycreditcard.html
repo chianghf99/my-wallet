@@ -194,14 +194,14 @@
         </div>
     </div>
 
-    <!-- Passphrase Unlock Overlay (新裝置第一次用「加密密碼」模式解鎖時顯示) -->
+    <!-- Passphrase Unlock Overlay (本機首次綁定或跨裝置更換主密碼後顯示一次) -->
     <div v-if="showUnlockPassphrase" class="fixed inset-0 z-[10000] bg-gray-50 dark:bg-slate-900 flex flex-col justify-center items-center px-6">
         <div class="mb-8 text-center max-w-sm">
             <div class="mb-4 inline-block p-4 rounded-3xl bg-indigo-50 dark:bg-indigo-900/30">
                 <i class="fas fa-key fa-3x text-indigo-500"></i>
             </div>
-            <h2 class="text-2xl font-extrabold text-slate-800 dark:text-slate-100">這是新裝置</h2>
-            <p v-if="!pendingPassphraseKey" class="text-slate-500 dark:text-slate-400 mt-2">請輸入你的「加密密碼」以解鎖卡片資料。這組密碼不會存在雲端，只有你自己知道。</p>
+            <h2 class="text-2xl font-extrabold text-slate-800 dark:text-slate-100">綁定本機解密金鑰</h2>
+            <p v-if="!pendingPassphraseKey" class="text-slate-500 dark:text-slate-400 mt-2">請輸入一次你的「加密密碼」。驗證通過後會以剛才的 6 碼 PIN 加密保存於這台裝置，之後重開只需輸入 6 碼 PIN。</p>
             <!-- v5.11.0: 這台裝置沒有任何已加密的資料可供比對，打錯也驗不出來 —— 請再打一次擋掉手誤 -->
             <p v-else class="text-amber-600 dark:text-amber-400 mt-2">這台裝置目前沒有已加密的資料可以用來核對密碼是否正確，請「再輸入一次」以確認沒有打錯。</p>
         </div>
@@ -1126,6 +1126,11 @@ createApp({
         ];
 
         const changelog = [
+            { version: 'v5.18.0', date: '2026-12-03', items: [
+                '調整：解決每次重開分頁或手機 PWA 都要連打「6 碼 PIN ＋ 長加密密碼」兩道鎖的問題。主金鑰改以本機專屬隨機 salt ＋ 你的 6 碼 PIN 經 PBKDF2 加密包裹後存入 localStorage（app_master_key_wrapped），升級後只需輸入最後一次加密密碼完成本機綁定，之後無論關分頁或重開 App 都只需按 1 道 6 碼 PIN。',
+                '安全性：硬碟 localStorage 裡不再存明文主金鑰；PIN 雜湊、包裹用 salt 與包裹密文皆不上傳雲端，後兩者亦不寫入匯出備份檔 —— 雲端或備份檔外洩時，攻擊者面對的仍是完整的 21 萬次長密碼。修改 6 碼 PIN 時會自動以新 PIN 重包金鑰；別台裝置更換長密碼時，本機同步偵測到驗證樣本變更也會自動清除舊包裹並提示重新綁定。',
+                '修正：關閉安全密碼鎖當下，畫面上的帳單通訊地址會暫時空白直到重新整理（getCardAddress 漏讀剛解開的 _tmp_address）。'
+            ] },
             { version: 'v5.17.1', date: '2026-11-22', items: [
                 '修正：帳單機器人的排程從 2026-11-22 起改在另一台 24 小時開機的電腦上跑。看門狗（連續沒心跳就通報）那則訊息原本要你去檢查 macOS 專屬的兩件事 —— 完全取硬碟存取權、install-schedule.sh 的狀態 —— 對新機器是錯的指引，已改成兩個平台都講得通的三個檢查項。',
                 '說明：心跳欄位、9 天門檻與判斷邏輯一個字都沒改，所以提醒本身的行為不變，只有「沒跑的時候要你去查什麼」這段文字換掉。排在 24 小時開機的機器上之後，「電腦睡著所以沒跑」這個失敗模式變少了，但看門狗那一層照舊不能省 —— 它現在也是那台機器掛掉時唯一的通報管道。'
@@ -1494,6 +1499,21 @@ createApp({
                     const snap = await docRef.get();
                     if (snap.exists) {
                         const d = snap.data();
+                        // v5.4.0: 不再從雲端還原 PIN 雜湊（PIN 只負責這台裝置的本機解鎖）。
+                        // 先同步主密碼 salt / canary / 模式，再處理卡片資料，避免別台裝置剛換過主密碼時
+                        // 誤拿本機舊的 _sessionKey 去加密欄位。
+                        if (d.app_key_salt) localStorage.setItem('app_key_salt', d.app_key_salt);
+                        if (d.app_key_check) localStorage.setItem('app_key_check', d.app_key_check);
+                        if (d.app_key_mode) {
+                            localStorage.setItem('app_key_mode', d.app_key_mode);
+                            encryptionMode.value = d.app_key_mode;
+                        }
+                        if (encryptionMode.value === 'passphrase' && _sessionKey.value && d.app_key_check && verifyKeyCheck(_sessionKey.value) === false) {
+                            _sessionKey.value = '';
+                            try { sessionStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
+                            try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
+                            if (!isLocked.value) showUnlockPassphrase.value = true;
+                        }
                         // 確保資料結構正確才套用
                         if (d.bills) bills.value = (Array.isArray(d.bills) ? d.bills : []).map(b => ({ ...b, name: b.name || '未命名帳單', amount: Number(b.amount) || 0, date: b.date || '未知日期' }));
                         if (d.cards) {
@@ -1523,16 +1543,6 @@ createApp({
                             }
                         }
                         syncStatus.value = '同步自雲端 ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
-                        // v5.4.0: 不再從雲端還原 PIN 雜湊。
-                        // PIN 的定位是「這台裝置的快速解鎖」，每台裝置各自設定即可；
-                        // 跨裝置同步它只會讓那組無鹽雜湊多流通一份。
-                        // Sync 主密碼 salt / 模式，讓新裝置在輸入主密碼時能算出一樣的金鑰
-                        if (d.app_key_salt) localStorage.setItem('app_key_salt', d.app_key_salt);
-                        if (d.app_key_check) localStorage.setItem('app_key_check', d.app_key_check);
-                        if (d.app_key_mode) {
-                            localStorage.setItem('app_key_mode', d.app_key_mode);
-                            encryptionMode.value = d.app_key_mode;
-                        }
                         // 剛下載完，本機與雲端是對齊的 —— 把水位線推到現在
                         localStorage.setItem(LAST_CLOUD_SYNC_KEY, String(Date.now()));
                         saveLocal();
@@ -1625,31 +1635,95 @@ createApp({
         const masterPassphrase = ref('');
         const masterPassphraseConfirm = ref('');
 
-        // --- v5.14.0: 主金鑰快取改存 sessionStorage ---
-        // 這是用主密碼算出來的「實際 AES 金鑰」。放 localStorage 的話它會一直留在硬碟上，
-        // 於是 PIN 鎖其實擋不住任何人 —— 拿到這台電腦的人開 DevTools 複製這個值就能解開
-        // 所有加密欄位，不需要 PIN、也不需要主密碼。
-        //
-        // exportBackup() 早就因為同一個理由刻意不把它寫進備份檔
-        //（「備份檔外洩就等於金鑰外洩」），但同一把金鑰卻躺在 localStorage 裡，
-        // 等於備份檔那道門鎖好了、旁邊的窗戶開著。
-        //
-        // 改用 sessionStorage：重新整理仍在（不會一直打斷你），關掉分頁就消失。
-        // 代價是每開一次新分頁要重打一次主密碼 —— 這正是這個機制該有的樣子。
+        // --- v5.18.0: 以本機 6 碼 PIN 包裹（Key Wrapping）主金鑰存進 localStorage ---
+        // 演變與取捨：
+        // - v5.4.0 原本把主金鑰明文存在 localStorage，開 DevTools 不用任何密碼就能讀走。
+        // - v5.14.0 改存 sessionStorage，雖然硬碟不留明文，但每次關掉分頁或滑掉手機 PWA 快取就消失，
+        //   導致每次開啟都要連打「6 碼 PIN ＋ 長加密密碼」兩道鎖（而本 App 自 v5.7.0 移除卡號與安全碼後，
+        //   唯一加密的欄位只剩帳單通訊地址 enc_address）。
+        // - v5.18.0 改採 Key Wrapping：以本機專屬隨機 salt（app_pin_wrap_salt）+ 6 碼 PIN 經 PBKDF2
+        //   推導出包裹金鑰（僅存於記憶體 _currentWrapKey），將主金鑰 AES 加密後存入 localStorage
+        //   （app_master_key_wrapped）。
+        //   1. localStorage 不再有明文主金鑰；
+        //   2. app_pin_hash、app_pin_wrap_salt 與 app_master_key_wrapped 皆不上雲（後兩者亦不進備份檔），
+        //      因此雲端或備份檔外洩時，攻擊者面對的仍是完整的 21 萬次長密碼；
+        //   3. 日常重開分頁或 PWA 只需輸入 1 道 6 碼 PIN 即可瞬間解開主金鑰，長密碼回到「每台裝置綁定一次」。
+        //   （已知取捨：若攻擊者已取得這台裝置硬碟上完整的瀏覽器 profile，可離線暴力嘗試 10^6 組 PIN 解開包裹；
+        //     但本 App 不存卡號與 CVV，且能讀本機 profile 者本來就讀得到同處的明文帳單與登入態。）
         const MASTER_KEY_CACHE = 'app_master_key_cache';
-        const readMasterKeyCache = () => {
-            try { return sessionStorage.getItem(MASTER_KEY_CACHE); } catch (e) { return null; }
+        const MASTER_KEY_WRAPPED = 'app_master_key_wrapped';
+        const PIN_WRAP_SALT_KEY = 'app_pin_wrap_salt';
+        let _currentWrapKey = '';
+
+        const ensurePinWrapSalt = (forceNew = false) => {
+            let salt = '';
+            if (!forceNew) {
+                try { salt = localStorage.getItem(PIN_WRAP_SALT_KEY) || ''; } catch (e) { salt = ''; }
+            }
+            if (!salt) {
+                salt = CryptoJS.lib.WordArray.random(128 / 8).toString();
+                try { localStorage.setItem(PIN_WRAP_SALT_KEY, salt); } catch (e) {}
+            }
+            return salt;
         };
+
+        // 同 deriveKey：未指定 hasher，沿用 crypto-js 4.1.1 預設的 SHA1。
+        const derivePinWrapKey = (pin, salt) => {
+            if (!pin || !salt) return '';
+            return CryptoJS.PBKDF2(pin, salt, { keySize: 256 / 32, iterations: 10000 }).toString();
+        };
+
+        const isValidMasterKey = (k) => typeof k === 'string' && /^[0-9a-f]{64}$/.test(k) && verifyKeyCheck(k) !== false;
+
         const writeMasterKeyCache = (k) => {
+            if (!k) return;
             try { sessionStorage.setItem(MASTER_KEY_CACHE, k); } catch (e) { /* 無痕模式等情況：不快取就是了 */ }
+            if (_currentWrapKey) {
+                try {
+                    const wrapped = encryptField(k, _currentWrapKey);
+                    if (wrapped) localStorage.setItem(MASTER_KEY_WRAPPED, wrapped);
+                } catch (e) {}
+            }
         };
-        // 兩邊都清。localStorage 那份是 v5.14.0 之前留下的，必須一併清掉才有意義。
+
+        // 傳入剛驗證通過的 6 碼 PIN：記下 _currentWrapKey 並嘗試解開本機包裹的主金鑰；
+        // 若本機尚無包裹（例如剛從 v5.17.1 升級且分頁未關），順手從 sessionStorage 升級補寫包裹。
+        const readMasterKeyCache = (pin = '') => {
+            if (pin) {
+                const salt = ensurePinWrapSalt(false);
+                _currentWrapKey = derivePinWrapKey(pin, salt);
+                try {
+                    const wrapped = localStorage.getItem(MASTER_KEY_WRAPPED);
+                    if (wrapped) {
+                        const unwrapped = decryptField(wrapped, _currentWrapKey);
+                        if (isValidMasterKey(unwrapped)) {
+                            try { sessionStorage.setItem(MASTER_KEY_CACHE, unwrapped); } catch (e) {}
+                            return unwrapped;
+                        }
+                        // 包裹損毀，或別台裝置更換過主密碼導致 verifyKeyCheck 為 false —— 清掉失效包裹重新綁定
+                        localStorage.removeItem(MASTER_KEY_WRAPPED);
+                    }
+                } catch (e) {}
+            }
+            try {
+                const sessionKey = sessionStorage.getItem(MASTER_KEY_CACHE);
+                if (isValidMasterKey(sessionKey)) {
+                    if (_currentWrapKey) writeMasterKeyCache(sessionKey);
+                    return sessionKey;
+                }
+            } catch (e) {}
+            return null;
+        };
+
+        // 全數清除（含 v5.14.0 之前的明文快取與 v5.18.0 的包裹金鑰）。
         const clearMasterKeyCache = () => {
+            _currentWrapKey = '';
             try { sessionStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
             try { localStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
+            try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
+            try { localStorage.removeItem(PIN_WRAP_SALT_KEY); } catch (e) {}
         };
-        // 升級後第一次開啟：把舊版留在硬碟上的金鑰刪掉。
-        // 這會讓你這次需要重新輸入一次主密碼，是預期行為。
+        // 清除早期版本（< v5.14.0）留在硬碟上的明文主金鑰
         try { localStorage.removeItem(MASTER_KEY_CACHE); } catch (e) {}
 
         const getKeySalt = () => localStorage.getItem('app_key_salt') || '';
@@ -1719,22 +1793,23 @@ createApp({
                     if (inputHash === storedHash) {
                         pinBuffer.value = "";
 
-                        // --- passphrase \u6a21\u5f0f\uff1aPIN \u53ea\u8ca0\u8cac\u89e3\u9396\u756b\u9762\uff0c\u771f\u6b63\u7684\u52a0\u5bc6\u91d1\u9470\u8981\u53e6\u5916\u7528\u4e3b\u5bc6\u78bc\u7b97 ---
+                        // --- passphrase 模式：PIN 負責解鎖畫面並解開本機包裹的主金鑰 ---
                         if (encryptionMode.value === 'passphrase') {
-                            const cachedKey = readMasterKeyCache();
+                            const cachedKey = readMasterKeyCache(pin);
                             if (cachedKey) {
                                 _sessionKey.value = cachedKey;
                                 isLocked.value = false;
                                 migrateCardFields(cachedKey);
                             } else {
-                                // \u9019\u53f0\u88dd\u7f6e\u9084\u6c92\u5feb\u53d6\u904e\u4e3b\u5bc6\u78bc\u7b97\u51fa\u7684\u91d1\u9470\uff08\u4f8b\u5982\u65b0\u88dd\u7f6e\uff09\uff0c\u9700\u8981\u518d\u8f38\u5165\u4e00\u6b21\u4e3b\u5bc6\u78bc
+                                // 這台裝置尚未綁定主金鑰包裹（或別處換過主密碼），請使用者輸入一次主密碼完成綁定
                                 isLocked.value = false;
                                 showUnlockPassphrase.value = true;
                             }
                             return;
                         }
 
-                        // --- \u820a\u5236 pin \u6a21\u5f0f\uff1aAES \u91d1\u9470\u76f4\u63a5\u7531 PIN \u63a8\u5c0e\uff08\u7dad\u6301\u539f\u672c\u884c\u70ba\uff0c\u4f9b\u5c1a\u672a\u5347\u7d1a\u7684\u8cc7\u6599\u4f7f\u7528\uff09---
+                        // --- 舊制 pin 模式：AES 金鑰直接由 PIN 推導（維持原本行為，供尚未升級的資料使用）---
+                        _currentWrapKey = derivePinWrapKey(pin, ensurePinWrapSalt(false));
                         const newKey = deriveKey(pin); // fixed-salt PBKDF2
 
                         // Check if data needs migration (encrypted with old random-salt PBKDF2 or raw PIN)
@@ -1821,6 +1896,7 @@ createApp({
                         localStorage.setItem('app_pin_hash', CryptoJS.SHA256(pin).toString());
                         localStorage.removeItem('app_pin_salt'); // not needed with fixed salt
                         localStorage.removeItem('app_pin');
+                        _currentWrapKey = derivePinWrapKey(pin, ensurePinWrapSalt(false));
                         _sessionKey.value = newKey;
                         isLocked.value = false;
                         pinBuffer.value = "";
@@ -1843,11 +1919,18 @@ createApp({
                 const hash = CryptoJS.SHA256(pin).toString();
 
                 if (encryptionMode.value === 'passphrase') {
-                    // passphrase 模式下，PIN 只是本機快速解鎖用的密碼，跟 AES 金鑰無關，
-                    // 不需要重新加密任何卡片欄位。
+                    // passphrase 模式下，PIN 負責本機解鎖與包裹主金鑰，跟卡片 enc_* 的 AES 金鑰無關，
+                    // 不需要重新加密卡片欄位，但必須用新 PIN 重新包裹本機主金鑰（否則下次用新 PIN 解不開包裹）。
                     localStorage.setItem('app_pin_hash', hash);
                     localStorage.removeItem('app_pin_salt');
                     localStorage.removeItem('app_pin');
+                    const newWrapSalt = ensurePinWrapSalt(true);
+                    _currentWrapKey = derivePinWrapKey(pin, newWrapSalt);
+                    if (_sessionKey.value) {
+                        writeMasterKeyCache(_sessionKey.value);
+                    } else {
+                        try { localStorage.removeItem(MASTER_KEY_WRAPPED); } catch (e) {}
+                    }
                     isPinSet.value = true;
                     showToast('密碼已設定');
                     newPin.value = "";
@@ -1857,6 +1940,7 @@ createApp({
 
                 // --- 舊制 pin 模式：PIN 本身就是 AES 金鑰的來源，換 PIN 要重新加密 ---
                 const newKey = deriveKey(pin);
+                _currentWrapKey = derivePinWrapKey(pin, ensurePinWrapSalt(true));
 
                 const storedData = localStorage.getItem('myCreditData');
                 if (storedData) {
@@ -2160,9 +2244,8 @@ createApp({
             const myCreditDataStr = localStorage.getItem('myCreditData') || '{"bills":[],"cards":[]}';
             // Include hash & salt so encrypted card fields can be decrypted on other devices
             // with the correct PIN/主密碼。原始 PIN 跟主密碼本身都不會被儲存或匯出——
-            // app_master_key_cache（算出來的實際金鑰）故意不放進備份檔，
-            // 否則備份檔外洩就等於金鑰外洩，主密碼機制會形同虛設。
-            // v5.14.0 起它只存在 sessionStorage，連硬碟上都不會留。
+            // app_master_key_cache、app_master_key_wrapped 與 app_pin_wrap_salt 皆故意不放進備份檔，
+            // 否則備份檔內同時有 app_pin_hash 與包裹金鑰，外洩時只要暴力猜 6 碼 PIN 就能繞過長密碼。
             const backupData = {
                 myCreditData: myCreditDataStr,
                 app_pin_hash: localStorage.getItem('app_pin_hash') || '',
@@ -2583,7 +2666,7 @@ createApp({
         const getCardAddress = (card) => {
             if (!card) return '';
             if (card.enc_address) return decryptField(card.enc_address, getPinKey());
-            return card.address || ''; // 尚未加密過的舊資料/未啟用鎖定的情況
+            return card.address || card._tmp_address || ''; // 尚未加密過的舊資料/未啟用或剛關閉鎖定的情況
         };
         // v5.7.0: 到期日改為不加密的一般欄位。舊資料可能還是 enc_expiry，讀取時往下退。
         const getCardExpiry = (card) => {

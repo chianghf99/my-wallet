@@ -6,7 +6,7 @@
 //
 // 執行：node scripts/test-valuation.mjs
 
-import { computePortfolio, buildSnapshotFields, buildExposureTrend, calcDailyChange, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation } from '../js/utils/valuation.js';
+import { computePortfolio, buildSnapshotFields, buildExposureTrend, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation } from '../js/utils/valuation.js';
 
 // --- 比對基準 ---
 // 原則上逐字對應線上公式，用來確認重構沒有改變計算結果。
@@ -463,6 +463,94 @@ const simDepleted = calcBenchmarkSimulation(
 expect('PME 提領超額時標記 depleted=true', simDepleted.depleted, true);
 expect('PME 提領超額時基準平盤損益仍精確為 0', Math.round(simDepleted.simPnl), 0);
 expect('PME 提領超額時超額損益精確等於使用者實賺 +1,000,000', Math.round(simDepleted.excessPnl), 1000000);
+
+// --- 美股 23/5 交易時段、盤外參考價與 Yahoo v8 meta 解析（v6.1.0）---
+// 冬令時間 EST = UTC-5：2026-12-06（週日）、2026-12-07（週一）、2026-12-11（週五）、2026-12-12（週六）
+// 夏令時間 EDT = UTC-4：2026-07-06（週一）
+const usCases = [
+    ['週日 20:59 EST → 週末休市', '2026-12-07T01:59:00Z', 'closed', '盤後', true, false],
+    ['週日 21:00 EST → 夜盤 23H 開盤', '2026-12-07T02:00:00Z', 'overnight', '夜盤', true, true],
+    ['週一 03:59 EST → 夜盤 23H', '2026-12-07T08:59:00Z', 'overnight', '夜盤', true, true],
+    ['週一 04:00 EST → 盤前', '2026-12-07T09:00:00Z', 'pre', '盤前', true, true],
+    ['週一 09:30 EST → 正規盤', '2026-12-07T14:30:00Z', 'regular', '正規盤', false, true],
+    ['週一 16:00 EST → 盤後', '2026-12-07T21:00:00Z', 'post', '盤後', true, true],
+    ['週一 20:00 EST → 維護休市', '2026-12-08T01:00:00Z', 'maintenance', '盤後', true, false],
+    ['週一 21:00 EST → 夜盤 23H', '2026-12-08T02:00:00Z', 'overnight', '夜盤', true, true],
+    ['週五 19:59 EST → 盤後', '2026-12-12T00:59:00Z', 'post', '盤後', true, true],
+    ['週五 20:00 EST → 週末休市', '2026-12-12T01:00:00Z', 'closed', '盤後', true, false],
+    ['週六 12:00 EST → 週末休市', '2026-12-12T17:00:00Z', 'closed', '盤後', true, false],
+    ['夏令 週日 21:00 EDT → 夜盤 23H', '2026-07-06T01:00:00Z', 'overnight', '夜盤', true, true],
+    ['夏令 週一 09:30 EDT → 正規盤', '2026-07-06T13:30:00Z', 'regular', '正規盤', false, true],
+];
+for (const [desc, iso, expCode, expQuoteLabel, expExt, expTrading] of usCases) {
+    const s = getUsMarketSession(new Date(iso));
+    expect(`${desc} (code)`, s.code, expCode);
+    expect(`${desc} (quoteLabel)`, s.quoteLabel, expQuoteLabel);
+    expect(`${desc} (isExtended)`, s.isExtended, expExt);
+    expect(`${desc} (isTrading)`, s.isTrading, expTrading);
+}
+
+// hasValidExtendedPrice 與 calcExtendedChange
+expect('盤外價有效且有價差', hasValidExtendedPrice({ currentPrice: 100, extendedPrice: 101.5, extendedBasePrice: 100 }), true);
+expect('盤外價過期（排程已更新 currentPrice）應失效', hasValidExtendedPrice({ currentPrice: 102, extendedPrice: 101.5, extendedBasePrice: 100 }), false);
+expect('盤外價差小於 0.005 不顯示', hasValidExtendedPrice({ currentPrice: 100, extendedPrice: 100.002, extendedBasePrice: 100 }), false);
+
+const extSummary = calcExtendedChange([
+    // 100 -> 102 (+2 * 10 = +20), base = 1000
+    { currentPrice: 100, extendedPrice: 102, extendedBasePrice: 100, shares: 10 },
+    // 同基準但無波動（0），仍計入分母 1000，使分母為 2000
+    { currentPrice: 50, extendedPrice: 50, extendedBasePrice: 50, shares: 20 },
+    // 過期資料（extendedBasePrice !== currentPrice），略過
+    { currentPrice: 210, extendedPrice: 205, extendedBasePrice: 200, shares: 5 },
+    // 0 股或缺欄位，略過
+    { currentPrice: 80, extendedPrice: 85, extendedBasePrice: 80, shares: 0 },
+    { currentPrice: 90, shares: 10 },
+]);
+expect('盤外總損益 diff = +20', extSummary.diff, 20);
+expect('盤外基準市值包含同基準無波動標的 = 2000', extSummary.baseValue, 2000);
+expect('盤外漲跌幅 pct = +1.0%', +extSummary.pct.toFixed(4), 1);
+expect('盤外 hasData = true', extSummary.hasData, true);
+expect('盤外 counted = 2, movedCount = 1', `${extSummary.counted}/${extSummary.movedCount}`, '2/1');
+
+const extStaleOnly = calcExtendedChange([
+    { currentPrice: 138.81, extendedPrice: 137.71, extendedBasePrice: 135, shares: 10 },
+    { currentPrice: 100, extendedPrice: 100.001, extendedBasePrice: 100, shares: 10 },
+]);
+expect('僅過期或無波動時 hasData = false', extStaleOnly.hasData, false);
+
+// parseYahooChartMeta（含壞掉的 fulldayChange 與 range=5d 退路）
+const mock1d = parseYahooChartMeta({
+    chart: {
+        result: [{
+            meta: {
+                regularMarketPrice: 138.81,
+                chartPreviousClose: 150.57,
+                fulldayPrice: 137.71,
+                fulldayChange: -16.94, // 實測卡住的錯誤值，不該被採信
+                shortName: 'NVIDIA Corporation',
+            }
+        }]
+    }
+}, false);
+expect('Yahoo 1d：regularMarketPrice = 138.81', mock1d.regularMarketPrice, 138.81);
+expect('Yahoo 1d：previousClose = 150.57', mock1d.previousClose, 150.57);
+expect('Yahoo 1d：extendedPrice = 137.71', mock1d.extendedPrice, 137.71);
+
+const mock5d = parseYahooChartMeta({
+    chart: {
+        result: [{
+            meta: {
+                regularMarketPrice: 61.97,
+                chartPreviousClose: 68.00,
+                fulldayPrice: 61.82,
+                shortName: 'ProShares Ultra S&P500',
+            },
+            indicators: { quote: [{ close: [65.1, 64.2, 63.88, null, 61.97] }] }
+        }]
+    }
+}, true);
+expect('Yahoo 5d：derivePrevFromSeries 取倒數第二筆有效收盤 63.88', mock5d.previousClose, 63.88);
+expect('Yahoo 5d：仍保留 extendedPrice 61.82', mock5d.extendedPrice, 61.82);
 
 console.log(failures ? `\n❌ ${failures} 項不一致` : '\n全部通過：重構未改變任何計算結果');
 // 在 Node 下以離開碼回報結果；其他 JS 引擎（例如用 jsc 快速跑）則略過

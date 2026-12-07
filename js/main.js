@@ -1,7 +1,7 @@
 import { db, auth } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
 import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
-import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
+import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
 import { stockChangelog } from './changelog.js';
 
 import { 
@@ -42,6 +42,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
             setup() {
                 // --- 1. 變數定義區 ---
                 const futuresHistoryTab = ref('pnl');
+                const usMarketSession = ref(getUsMarketSession());
 
                 // --- v5.15.0: 非阻斷式提示 (toast) ---
                 // 只取代「通知類」的 alert；刪除資料前的 confirm() 一律保留，
@@ -269,6 +270,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         }
                     });
                     fetchExchangeRate();
+                    setInterval(() => { usMarketSession.value = getUsMarketSession(); }, 60000);
 
                 });
 
@@ -317,6 +319,16 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 // 不再拿台北日期的 history 快照相減，避免時差、週末排程或前日賣股造成失真。
                 const twDailyChange = computed(() => calcDailyChange(twStockList.value));
                 const usDailyChange = computed(() => calcDailyChange(usStockList.value));
+                // v6.1.0: 美股 23/5 交易盤外（夜盤／盤前／盤後）浮動參考，不影響正規收盤計價與快照
+                const usExtendedChange = computed(() => calcExtendedChange(usStockList.value));
+                const showUsExtended = (stock) => usMarketSession.value.isExtended && hasValidExtendedPrice(stock);
+                const usSessionBadgeClass = computed(() => {
+                    const code = usMarketSession.value.code;
+                    if (code === 'regular') return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300';
+                    if (code === 'overnight') return 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300';
+                    if (code === 'pre' || code === 'post') return 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300';
+                    return 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300';
+                });
                 // v5.35.0: 台股與美股共用同一份清單與卡片模板（見 mystock.html），避免改一處漏一處。
                 const stockMarkets = computed(() => [
                     { key: 'TW', title: '台股庫存', flag: 'https://flagcdn.com/w40/tw.png', currency: 'TWD', list: twStockList.value, totalValue: twStats.value.value },
@@ -3797,47 +3809,11 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     return null;
                 };
 
-                // 判斷美股是否盤中 (簡單以時區判斷)
-                // --- 美股報價（Yahoo chart / quote）---
-                const isUsMarketOpen = () => {
-                    const nyTime = new Date(new Date().toLocaleString("en-US", { timeZone: "America/New_York" }));
-                    const day = nyTime.getDay();
-                    const hours = nyTime.getHours();
-                    const minutes = nyTime.getMinutes();
-                    const totalMin = hours * 60 + minutes;
-                    // 美東時間週一到週五，9:30 (570) 到 16:00 (960)
-                    return day >= 1 && day <= 5 && totalMin >= 570 && totalMin < 960;
-                };
-
+                // --- 美股報價（Yahoo chart，v6.1.0 解析純函式統一抽至 valuation.js 的 parseYahooChartMeta）---
                 // v5.13.0: 美股改用 Yahoo v8，與台股同一條路徑。
                 // 原本走 Finnhub，有三個問題：金鑰得寫在前端（這個 repo 是公開的）、
                 // 免費版限每分鐘 60 次（所以更新美股要每檔等 3 秒）、而且會封鎖資料中心 IP。
                 // Yahoo 不需金鑰、無次數限制，實測報價與 Finnhub 完全一致。
-                /**
-                 * 解析 Yahoo v8 chart 回應。
-                 *
-                 * derivePrevFromSeries：range 不是 1d 時，meta.chartPreviousClose 指的是
-                 * 「整段區間起點之前」的收盤，不是昨收（實測 SSO 5d 給 72.2，昨收其實是 69.61，
-                 * 直接拿來算漲跌幅會差到 -3% 對 +0.56%）。這種情況要自己從收盤序列取倒數第二筆。
-                 */
-                const parseYahooChart = (json, derivePrevFromSeries = false) => {
-                    const r = json && json.chart && json.chart.result && json.chart.result[0];
-                    const meta = r && r.meta;
-                    if (!meta || !(meta.regularMarketPrice > 0)) return null;
-                    // previousClose 實測可能是 null，少了 chartPreviousClose 退路
-                    // 昨收會等於現價，整排漲跌幅都變成 0%
-                    let prev = meta.previousClose || meta.chartPreviousClose;
-                    if (derivePrevFromSeries) {
-                        const q = r.indicators && r.indicators.quote && r.indicators.quote[0];
-                        const closes = ((q && q.close) || []).filter(c => c !== null && c !== undefined);
-                        if (closes.length >= 2) prev = closes[closes.length - 2];
-                    }
-                    return {
-                        regularMarketPrice: meta.regularMarketPrice,
-                        previousClose: prev || meta.regularMarketPrice,
-                        name: meta.shortName || meta.longName || ''
-                    };
-                };
 
                 /**
                  * 抓單一代號的即時報價。
@@ -3875,7 +3851,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 console.warn(`[Yahoo v8] ${yahooSymbol} 查無資料`, json.chart.error);
                                 return { error: 'not-found' };
                             }
-                            const parsed = parseYahooChart(json, derivePrev);
+                            const parsed = parseYahooChartMeta(json, derivePrev);
                             if (parsed) {
                                 if (range !== '1d') console.info(`[Yahoo v8] ${yahooSymbol} 以 range=${range} 取得（1d 被限流）`);
                                 return parsed;
@@ -4109,8 +4085,27 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 if (data) {
                                     stock.currentPrice = data.regularMarketPrice;
                                     stock.previousClose = data.previousClose;
+                                    const updatePayload = {
+                                        currentPrice: data.regularMarketPrice,
+                                        previousClose: data.previousClose
+                                    };
+                                    if (marketType === 'US' || stock.currency === 'USD') {
+                                        if (data.extendedPrice > 0) {
+                                            stock.extendedPrice = data.extendedPrice;
+                                            stock.extendedBasePrice = data.regularMarketPrice;
+                                            stock.extendedUpdatedAt = Date.now();
+                                            updatePayload.extendedPrice = data.extendedPrice;
+                                            updatePayload.extendedBasePrice = data.regularMarketPrice;
+                                            updatePayload.extendedUpdatedAt = stock.extendedUpdatedAt;
+                                        } else {
+                                            stock.extendedPrice = null;
+                                            stock.extendedBasePrice = null;
+                                            updatePayload.extendedPrice = null;
+                                            updatePayload.extendedBasePrice = null;
+                                        }
+                                    }
                                     const ref = db.collection('users').doc(user.value.uid).collection('stocks').doc(stock.id);
-                                    batch.update(ref, { currentPrice: data.regularMarketPrice, previousClose: data.previousClose });
+                                    batch.update(ref, updatePayload);
                                     hasUpdates = true;
                                     successCount++;
                                     stockStates.value[stock.id] = 'success';
@@ -4177,11 +4172,27 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         if (data) {
                             stock.currentPrice = data.regularMarketPrice;
                             stock.previousClose = data.previousClose;
-
-                            await db.collection('users').doc(user.value.uid).collection('stocks').doc(stock.id).update({
+                            const updatePayload = {
                                 currentPrice: data.regularMarketPrice,
                                 previousClose: data.previousClose
-                            });
+                            };
+                            if (stock.marketType === 'us' || (!stock.marketType && stock.currency === 'USD')) {
+                                if (data.extendedPrice > 0) {
+                                    stock.extendedPrice = data.extendedPrice;
+                                    stock.extendedBasePrice = data.regularMarketPrice;
+                                    stock.extendedUpdatedAt = Date.now();
+                                    updatePayload.extendedPrice = data.extendedPrice;
+                                    updatePayload.extendedBasePrice = data.regularMarketPrice;
+                                    updatePayload.extendedUpdatedAt = stock.extendedUpdatedAt;
+                                } else {
+                                    stock.extendedPrice = null;
+                                    stock.extendedBasePrice = null;
+                                    updatePayload.extendedPrice = null;
+                                    updatePayload.extendedBasePrice = null;
+                                }
+                            }
+
+                            await db.collection('users').doc(user.value.uid).collection('stocks').doc(stock.id).update(updatePayload);
 
                             stockStates.value[stock.id] = 'success';
                             saveDailySnapshot();
@@ -4251,7 +4262,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     stockChangelog,
                     clearAllUserData, 
                     user, login, logout, stocks, exchangeRate, exchangeRateConfirmed, lastUpdated, isLoading, viewMode, isMobile, showPrivacy, isDarkMode, toggleDarkMode, activeSection, toggleSection, showChangelog, hideZeroShares, defaultPrivacyHidden,
-                    twStats, usStats, twDailyChange, usDailyChange, grandTotalValue, grandTotalAssets, grandTotalExposure, grandTotalPnL, twPieRatios, usPieRatios, twStockList, usStockList, stockMarkets, leverageRatio, exposureRatio,
+                    twStats, usStats, twDailyChange, usDailyChange, usMarketSession, usExtendedChange, showUsExtended, usSessionBadgeClass, grandTotalValue, grandTotalAssets, grandTotalExposure, grandTotalPnL, twPieRatios, usPieRatios, twStockList, usStockList, stockMarkets, leverageRatio, exposureRatio,
                     financialAssets, financialLoans, financialNetWorth, financialExposure, positionExposureMultiplier, twPositionExposureMultiplier, usPositionExposureMultiplier,
                     showModal, isEditing, form, openModal, editStock, closeModal, saveStock, deleteStock,
                     showTransModal, transForm, openTransModal, closeTransModal, submitTransaction, calculateNewAvg, isFundMode, openFundModal,

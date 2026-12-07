@@ -65,6 +65,138 @@ export const calcDailyChange = (list = []) => {
     };
 };
 
+// --- 美股 23 小時交易（23/5）時段與盤外參考報價 ---
+
+/**
+ * 判斷美股目前所處的 23/5 交易時段（依美東時間 America/New_York，自動處理夏／冬令）。
+ *
+ * 23/5 週期（美東時間 ET）：
+ *   - 週日 21:00 ～ 週五 20:00 連續交易，僅週一～週四 20:00–21:00 維護休市 1 小時
+ *   - 夜盤 23H：21:00–04:00（週日～週四夜起）
+ *   - 盤前（Pre）：04:00–09:30（週一～週五）
+ *   - 正規盤（Regular）：09:30–16:00（週一～週五）
+ *   - 盤後（Post）：16:00–20:00（週一～週五）
+ *   - 週末休市：週五 20:00 ～ 週日 21:00
+ *
+ * 週末或維護休市時 quoteLabel 回傳「盤後」，避免休市期間對著最後盤外價標示「夜盤」造成仍在撮合的錯覺。
+ *
+ * @param {Date|number} [now=new Date()]
+ * @returns {{ code: string, label: string, quoteLabel: string, isExtended: boolean, isTrading: boolean }}
+ */
+export const getUsMarketSession = (now = new Date()) => {
+    const d = now instanceof Date ? now : new Date(now);
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    }).formatToParts(d);
+    const get = (type) => (parts.find(p => p.type === type) || {}).value;
+    const weekday = get('weekday');
+    const hour = Number(get('hour')) % 24;
+    const minute = Number(get('minute'));
+    const totalMin = hour * 60 + minute;
+
+    const OVERNIGHT = { code: 'overnight', label: '夜盤 23H', quoteLabel: '夜盤', isExtended: true, isTrading: true };
+    const PRE = { code: 'pre', label: '盤前', quoteLabel: '盤前', isExtended: true, isTrading: true };
+    const REGULAR = { code: 'regular', label: '正規盤', quoteLabel: '正規盤', isExtended: false, isTrading: true };
+    const POST = { code: 'post', label: '盤後', quoteLabel: '盤後', isExtended: true, isTrading: true };
+    const MAINT = { code: 'maintenance', label: '維護休市', quoteLabel: '盤後', isExtended: true, isTrading: false };
+    const CLOSED = { code: 'closed', label: '週末休市', quoteLabel: '盤後', isExtended: true, isTrading: false };
+
+    if (weekday === 'Sat') return CLOSED;
+    if (weekday === 'Sun') return totalMin >= 21 * 60 ? OVERNIGHT : CLOSED;
+
+    if (totalMin < 4 * 60) return OVERNIGHT;
+    if (totalMin < 9 * 60 + 30) return PRE;
+    if (totalMin < 16 * 60) return REGULAR;
+    if (totalMin < 20 * 60) return POST;
+
+    if (weekday === 'Fri') return CLOSED;
+    return totalMin < 21 * 60 ? MAINT : OVERNIGHT;
+};
+
+/**
+ * 檢查個股是否具備有效且未過期的盤外（夜盤／盤前／盤後）參考價。
+ * 強制比對 extendedBasePrice === currentPrice，防止隔日排程寫入新正規收盤價後殘留舊夜盤價。
+ */
+export const hasValidExtendedPrice = (stock) => {
+    const cur = num(stock && stock.currentPrice);
+    const ext = num(stock && stock.extendedPrice);
+    const base = num(stock && stock.extendedBasePrice);
+    return cur > 0 && ext > 0 && base > 0
+        && Math.abs(base - cur) < 1e-6
+        && Math.abs(ext - cur) >= 0.005;
+};
+
+/**
+ * 計算美股投資組合在盤外時段相對正規收盤價（currentPrice）的浮動損益。
+ *
+ * 僅統計「extendedBasePrice === currentPrice」的未過期資料；
+ * 無盤外價差（例如冷門 ETF）但同基準的標的仍計入分母 baseValue，避免百分比虛高，
+ * 而 hasData 僅在至少有一檔出現 >= 0.005 價差時為 true。
+ */
+export const calcExtendedChange = (list = []) => {
+    let diff = 0, baseValue = 0, counted = 0, movedCount = 0;
+    for (const s of list) {
+        const cur = num(s && s.currentPrice);
+        const ext = num(s && s.extendedPrice);
+        const base = num(s && s.extendedBasePrice);
+        const shares = num(s && s.shares);
+        if (cur > 0 && shares > 0 && ext > 0 && base > 0 && Math.abs(base - cur) < 1e-6) {
+            baseValue += cur * shares;
+            const delta = Math.abs(ext - cur) >= 0.005 ? (ext - cur) : 0;
+            diff += delta * shares;
+            if (delta !== 0) movedCount++;
+            counted++;
+        }
+    }
+    return {
+        diff,
+        baseValue,
+        pct: baseValue > 0 ? (diff / baseValue) * 100 : 0,
+        hasData: movedCount > 0,
+        counted,
+        movedCount
+    };
+};
+
+/**
+ * 解析 Yahoo v8 chart 回應為標準報價結構。
+ *
+ * derivePrevFromSeries：range 不是 1d 時，meta.chartPreviousClose 指的是
+ * 「整段區間起點之前」的收盤，不是昨收（實測 SSO 5d 給 72.2，昨收其實是 69.61，
+ * 直接拿來算漲跌幅會差到 -3% 對 +0.56%）。這種情況要自己從收盤序列取倒數第二筆。
+ *
+ * 為什麼不讀 meta.fulldayChange / fulldayChangePercent：
+ * 2026-12-07 週日 23H 夜盤實測 NVDA 的 meta.fulldayPrice 會即時跳動，
+ * 但 fulldayChange 仍卡在週五盤後差值，因此只取 fulldayPrice 當 extendedPrice，
+ * 漲跌一律自行以 extendedPrice - regularMarketPrice 計算。
+ */
+export const parseYahooChartMeta = (json, derivePrevFromSeries = false) => {
+    const r = json && json.chart && json.chart.result && json.chart.result[0];
+    const meta = r && r.meta;
+    if (!meta || !(meta.regularMarketPrice > 0)) return null;
+    // previousClose 實測可能是 null，少了 chartPreviousClose 退路
+    // 昨收會等於現價，整排漲跌幅都變成 0%
+    let prev = meta.previousClose || meta.chartPreviousClose;
+    if (derivePrevFromSeries) {
+        const q = r.indicators && r.indicators.quote && r.indicators.quote[0];
+        const closes = ((q && q.close) || []).filter(c => c !== null && c !== undefined);
+        if (closes.length >= 2) prev = closes[closes.length - 2];
+    }
+    const extendedPrice = (typeof meta.fulldayPrice === 'number' && isFinite(meta.fulldayPrice) && meta.fulldayPrice > 0)
+        ? meta.fulldayPrice
+        : null;
+    return {
+        regularMarketPrice: meta.regularMarketPrice,
+        previousClose: prev || meta.regularMarketPrice,
+        extendedPrice,
+        name: meta.shortName || meta.longName || ''
+    };
+};
+
 // --- 現金 / 房地產 / 基金 ---
 
 export const calcCashValue = (cash = {}, rate) => num(cash.twd) + num(cash.usd) * rate;

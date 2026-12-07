@@ -13,6 +13,14 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.1.0", date: "2026-12-07",
+        items: [
+            "<strong>美股 23 小時交易（23/5）雙軌即時參考報價上線</strong>：對應 Nasdaq／NYSE 週日 21:00 ～ 週五 20:00（ET）連續交易，按「更新美股」或「全部更新」時，同步自既有 Yahoo v8 回應讀取盤外即時價（<code>fulldayPrice</code>），完全不增加額外 API 或 Worker 請求次數。",
+            "<strong>雙軌分離保護快照與基準模擬</strong>：帳本主價（<code>currentPrice</code>）永遠維持正規盤官方價，確保每日資產快照、TWR 與 <code>VOO</code> 大盤影子模擬不被夜盤低流動性波動污染；夜盤／盤前／盤後改以獨立欄位（<code>extendedPrice</code>）呈現於個股現價下方及美股帳戶卡片「盤外參考」列。",
+            "<strong>防錯與防陳舊設計</strong>：實測發現 Yahoo <code>fulldayChange</code> 在夜盤期間可能卡在舊差值，盤外漲跌一律由前端以 <code>extendedPrice - currentPrice</code> 自行計算；並記錄寫入當下的 <code>extendedBasePrice</code>，隔天排程更新正規收盤價後舊夜盤價會自動失效隱藏。美股帳戶標題同步顯示美東即時時段徽章（正規盤／夜盤 23H／盤前／盤後／維護休市／週末休市），並清除已廢棄的 <code>isUsMarketOpen</code>。"
+        ]
+    },
+    {
         version: "v6.0.2", date: "2026-12-01",
         items: [
             "修正大盤影子模擬（<code>0050.TW</code> / <code>VOO</code>）快取過期判斷：原本僅比對「是否為今天抓的」，若凌晨開盤前看過網頁，收盤後仍會讀到前一日收盤價而造成今昨兩日模擬淨值相同；改為開盤前／盤中僅快取 5 分鐘，台股收盤後（台北 14:00 後且已涵蓋今日）才長效快取 6 小時，並升版快取鍵強制清除舊快取。",

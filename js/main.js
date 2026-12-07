@@ -213,6 +213,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
 
                                 // --- 2. 初始化與監聽 ---
                 onMounted(() => {
+                    if (stockChangelog[0]?.version) {
+                        document.title = `我的投資組合 | Portfolio ${stockChangelog[0].version}`;
+                    }
                     const savedPrivacySetting = localStorage.getItem('app_default_privacy_hidden');
                     if (savedPrivacySetting === 'true') { defaultPrivacyHidden.value = true; showPrivacy.value = false; }
                     else { defaultPrivacyHidden.value = false; showPrivacy.value = true; }

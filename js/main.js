@@ -1,7 +1,8 @@
-import { db, auth } from './firebase-config.js';
+import { db, auth, rtdb } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
 import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
 import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
+import { buildSubscriptionPayload, resolveLiveStockUpdate, resolveLiveFuturesUpdate, classifyBridgeHealth } from './utils/live-quotes.js';
 import { stockChangelog } from './changelog.js';
 
 import { 
@@ -75,6 +76,216 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     return ok;
                 };
                 let unsubscribeRealEstate = null, unsubscribeFuturesPositions = null, unsubscribeFuturesMargin = null, unsubscribeFuturesTransactions = null;
+                // --- v6.2.0: 即時報價 (Firebase RTDB 串流) ---
+                // 只更新 Vue 記憶體與顯示閃爍，絕不觸發 Firestore 寫入或 saveDailySnapshot。
+                const LIVE_QUOTES_STORAGE_KEY = 'mywallet_live_quotes';
+                let _savedLivePref = false;
+                try { _savedLivePref = localStorage.getItem(LIVE_QUOTES_STORAGE_KEY) === '1'; } catch (e) {}
+                const liveQuotesEnabled = ref(_savedLivePref);
+                const liveQuotesData = ref(null);
+                const liveQuoteFlash = ref({});
+                const liveNowTick = ref(Date.now());
+                let _liveQuotesRef = null;
+                let _liveQuotesHandler = null;
+                let _liveSubTimer = null;
+                let _lastSubSignature = '';
+                const _stockBasePrices = new Map();
+                const _futuresBasePrices = new Map();
+                const _flashTimers = new Map();
+
+                const triggerQuoteFlash = (flashKey, prevPrice, nextPrice) => {
+                    if (!(prevPrice > 0) || !(nextPrice > 0) || prevPrice === nextPrice) return;
+                    const cls = nextPrice > prevPrice ? 'quote-flash-up' : 'quote-flash-down';
+                    clearTimeout(_flashTimers.get(flashKey));
+                    if (liveQuoteFlash.value[flashKey]) {
+                        const cleared = { ...liveQuoteFlash.value };
+                        delete cleared[flashKey];
+                        liveQuoteFlash.value = cleared;
+                        requestAnimationFrame(() => {
+                            liveQuoteFlash.value = { ...liveQuoteFlash.value, [flashKey]: cls };
+                        });
+                    } else {
+                        liveQuoteFlash.value = { ...liveQuoteFlash.value, [flashKey]: cls };
+                    }
+                    _flashTimers.set(flashKey, setTimeout(() => {
+                        const next = { ...liveQuoteFlash.value };
+                        delete next[flashKey];
+                        liveQuoteFlash.value = next;
+                    }, 750));
+                };
+
+                const snapshotStockBase = (list) => {
+                    const keep = new Set();
+                    for (const s of list) {
+                        keep.add(s.id);
+                        _stockBasePrices.set(s.id, {
+                            currentPrice: s.currentPrice,
+                            previousClose: s.previousClose,
+                            extendedPrice: s.extendedPrice ?? null,
+                            extendedBasePrice: s.extendedBasePrice ?? null,
+                            extendedUpdatedAt: s.extendedUpdatedAt ?? null
+                        });
+                    }
+                    for (const k of _stockBasePrices.keys()) {
+                        if (!keep.has(k)) _stockBasePrices.delete(k);
+                    }
+                };
+
+                const snapshotFuturesBase = (list) => {
+                    const keep = new Set();
+                    for (const p of list) {
+                        keep.add(p.id);
+                        _futuresBasePrices.set(p.id, { currentPrice: p.currentPrice });
+                    }
+                    for (const k of _futuresBasePrices.keys()) {
+                        if (!keep.has(k)) _futuresBasePrices.delete(k);
+                    }
+                };
+
+                const applyLiveQuotes = ({ flash = true } = {}) => {
+                    if (!liveQuotesEnabled.value || !liveQuotesData.value) return;
+                    const data = liveQuotesData.value;
+                    const session = usMarketSession.value;
+
+                    for (const stock of stocks.value) {
+                        const upd = resolveLiveStockUpdate(stock, data, session);
+                        if (!upd) continue;
+                        if (upd.currentPrice !== undefined && upd.currentPrice !== stock.currentPrice) {
+                            const prev = stock.currentPrice;
+                            stock.currentPrice = upd.currentPrice;
+                            if (flash) triggerQuoteFlash(stock.id, prev, upd.currentPrice);
+                        }
+                        if (upd.previousClose !== undefined) {
+                            stock.previousClose = upd.previousClose;
+                        }
+                        if (upd.extendedPrice !== undefined && upd.extendedPrice !== stock.extendedPrice) {
+                            const prevExt = stock.extendedPrice;
+                            stock.extendedPrice = upd.extendedPrice;
+                            stock.extendedBasePrice = upd.extendedBasePrice;
+                            stock.extendedUpdatedAt = upd.extendedUpdatedAt;
+                            if (flash && prevExt > 0) triggerQuoteFlash(stock.id, prevExt, upd.extendedPrice);
+                        }
+                    }
+
+                    for (const pos of futuresPositions.value) {
+                        const upd = resolveLiveFuturesUpdate(pos, data);
+                        if (!upd) continue;
+                        if (upd.currentPrice !== pos.currentPrice) {
+                            const prev = pos.currentPrice;
+                            pos.currentPrice = upd.currentPrice;
+                            if (flash) triggerQuoteFlash('fut_' + pos.id, prev, upd.currentPrice);
+                        }
+                    }
+                };
+
+                const restoreBasePrices = () => {
+                    for (const stock of stocks.value) {
+                        const base = _stockBasePrices.get(stock.id);
+                        if (!base) continue;
+                        stock.currentPrice = base.currentPrice;
+                        stock.previousClose = base.previousClose;
+                        stock.extendedPrice = base.extendedPrice;
+                        stock.extendedBasePrice = base.extendedBasePrice;
+                        stock.extendedUpdatedAt = base.extendedUpdatedAt;
+                    }
+                    for (const pos of futuresPositions.value) {
+                        const base = _futuresBasePrices.get(pos.id);
+                        if (!base) continue;
+                        pos.currentPrice = base.currentPrice;
+                    }
+                    liveQuoteFlash.value = {};
+                };
+
+                const syncLiveSubscriptions = async (uid) => {
+                    if (!rtdb || !uid || !liveQuotesEnabled.value) return;
+                    const payload = buildSubscriptionPayload(stocks.value, futuresPositions.value);
+                    const sig = JSON.stringify(payload);
+                    if (sig === _lastSubSignature) return;
+                    try {
+                        await rtdb.ref(`liveSubscriptions/${uid}`).set({
+                            ...payload,
+                            updatedAt: Date.now()
+                        });
+                        _lastSubSignature = sig;
+                    } catch (e) {
+                        console.warn('[RTDB] 同步訂閱清單失敗', e);
+                    }
+                };
+
+                const scheduleLiveSubscriptionSync = () => {
+                    if (!user.value || !liveQuotesEnabled.value) return;
+                    clearTimeout(_liveSubTimer);
+                    _liveSubTimer = setTimeout(() => {
+                        if (user.value && liveQuotesEnabled.value) {
+                            syncLiveSubscriptions(user.value.uid);
+                        }
+                    }, 1500);
+                };
+
+                const stopLiveQuotes = () => {
+                    clearTimeout(_liveSubTimer);
+                    if (_liveQuotesRef && _liveQuotesHandler) {
+                        _liveQuotesRef.off('value', _liveQuotesHandler);
+                    }
+                    _liveQuotesRef = null;
+                    _liveQuotesHandler = null;
+                    _lastSubSignature = '';
+                    liveQuotesData.value = null;
+                    restoreBasePrices();
+                };
+
+                const startLiveQuotes = (uid) => {
+                    if (!rtdb || !uid) return;
+                    stopLiveQuotes();
+                    _liveQuotesRef = rtdb.ref(`liveQuotes/${uid}`);
+                    let isFirstSnap = true;
+                    _liveQuotesHandler = (snap) => {
+                        const val = snap.val();
+                        liveQuotesData.value = val;
+                        liveNowTick.value = Date.now();
+                        applyLiveQuotes({ flash: !isFirstSnap });
+                        isFirstSnap = false;
+                    };
+                    _liveQuotesRef.on('value', _liveQuotesHandler, (err) => {
+                        console.warn('[RTDB] 即時報價監聽失敗', err);
+                    });
+                    syncLiveSubscriptions(uid);
+                };
+
+                const toggleLiveQuotes = () => {
+                    if (!rtdb) {
+                        toastErr('Firebase Realtime Database 未載入，請重新整理頁面');
+                        return;
+                    }
+                    const next = !liveQuotesEnabled.value;
+                    liveQuotesEnabled.value = next;
+                    try { localStorage.setItem(LIVE_QUOTES_STORAGE_KEY, next ? '1' : '0'); } catch (e) {}
+                    if (next) {
+                        if (user.value) startLiveQuotes(user.value.uid);
+                        showToast('已開啟即時報價串流（僅即時顯示，不自動寫入歷史帳本）', 'info', 2800);
+                    } else {
+                        stopLiveQuotes();
+                        showToast('已關閉即時報價，恢復帳本基底價格', 'info', 2400);
+                    }
+                };
+
+                const liveBridgeStatus = computed(() => {
+                    if (!liveQuotesEnabled.value) return 'off';
+                    if (!liveQuotesData.value) return 'connecting';
+                    return classifyBridgeHealth(liveQuotesData.value, liveNowTick.value);
+                });
+
+                const liveStatusTooltip = computed(() => {
+                    if (!liveQuotesEnabled.value) return '點擊開啟即時報價串流（Shioaji 台股 + Finnhub 美股 + 期貨）';
+                    const d = liveQuotesData.value;
+                    if (!d) return '即時報價已開啟：連線中…（若持續未收到，請確認 Windows 橋接器與 RTDB Rules）';
+                    const status = liveBridgeStatus.value;
+                    const labelMap = { live: '即時串流中', idle: '在線待命（目前休市）', offline: '橋接器離線（心跳逾時）' };
+                    const sources = d.sources || {};
+                    const srcText = `台股:${sources.tw || 'off'} / 美股:${sources.us || 'off'} / 期貨:${sources.futures || 'off'}`;
+                    const hbTime = d.heartbeatAt ? new Date(d.heartbeatAt).toLocaleTimeString('zh-TW', { hour12: false }) : '--';
+                    return `${labelMap[status] || status}（${srcText}，心跳 ${hbTime}）｜點擊關閉`;
+                });
                 let _initialChartTimer = null;
                 let _initialStocksReady = false, _initialCashReady = false;
                 const _scheduleInitialChart = () => {
@@ -255,7 +466,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             fetchRealEstate(u.uid); 
                             fetchFuturesData(u.uid);
                             fetchMutualFunds(u.uid); 
+                            if (liveQuotesEnabled.value) startLiveQuotes(u.uid);
                         } else { 
+                            stopLiveQuotes();
                             stocks.value = []; 
                             realizedGains.value = []; 
                             dividendRecords.value = []; 
@@ -273,7 +486,13 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         }
                     });
                     fetchExchangeRate();
-                    setInterval(() => { usMarketSession.value = getUsMarketSession(); }, 60000);
+                    setInterval(() => {
+                        usMarketSession.value = getUsMarketSession();
+                        if (liveQuotesEnabled.value) applyLiveQuotes({ flash: false });
+                    }, 60000);
+                    setInterval(() => {
+                        if (liveQuotesEnabled.value) liveNowTick.value = Date.now();
+                    }, 15000);
 
                 });
 
@@ -919,6 +1138,11 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 const loadUserData = (uid) => {
                     if (unsubscribe) unsubscribe(); unsubscribe = db.collection('users').doc(uid).collection('stocks').onSnapshot(snap => {
                         stocks.value = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                        snapshotStockBase(stocks.value);
+                        if (liveQuotesEnabled.value) {
+                            applyLiveQuotes({ flash: false });
+                            scheduleLiveSubscriptionSync();
+                        }
                         // 只有在現金已載入後才儲存快照，避免寫入現金=0的錯誤數字
                         if (stocks.value.length > 0 && _initialCashReady) saveDailySnapshot();
                         if (!_initialStocksReady) { _initialStocksReady = true; _scheduleInitialChart(); }
@@ -1073,6 +1297,11 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                      if (unsubscribeFuturesPositions) unsubscribeFuturesPositions();
                      unsubscribeFuturesPositions = db.collection('users').doc(uid).collection('futures_positions').onSnapshot(snap => {
                          futuresPositions.value = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                         snapshotFuturesBase(futuresPositions.value);
+                         if (liveQuotesEnabled.value) {
+                             applyLiveQuotes({ flash: false });
+                             scheduleLiveSubscriptionSync();
+                         }
                      });
                      fetchFuturesTransactions(uid);
                  };
@@ -4321,7 +4550,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     futuresDuplicateGroups, mergeFuturesGroup, futuresGroupKey,
                     showFuturesTxEditModal, futuresTxEditForm, openFuturesTxEdit, applyTxEditSpread, onTxEditClosePriceInput, futuresTxEditPreview, saveFuturesTxEdit,
                     investmentsTab, performanceTab, overviewTab,
-                    mutualFundList, showMutualFundModal, mutualFundForm, mutualFundTotalCost, mutualFundTotalValue, mutualFundTotalPnL, openMutualFundModal, saveMutualFund, deleteMutualFund
+                    mutualFundList, showMutualFundModal, mutualFundForm, mutualFundTotalCost, mutualFundTotalValue, mutualFundTotalPnL, openMutualFundModal, saveMutualFund, deleteMutualFund,
+                    liveQuotesEnabled, liveBridgeStatus, liveStatusTooltip, liveQuoteFlash, toggleLiveQuotes
                 };
             }
         }).mount('#app');

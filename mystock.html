@@ -28,7 +28,7 @@
         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://www.gstatic.com;
         font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com;
         img-src 'self' data: blob: https://flagcdn.com https://www.svgrepo.com https://*.googleusercontent.com https://*.gstatic.com https://*.google.com;
-        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://content.googleapis.com https://accounts.google.com https://stock-proxy.chicken7999.workers.dev https://ws.api.cnyes.com wss://ws.api.cnyes.com https://openapi.taifex.com.tw https://mis.taifex.com.tw https://openapi.twse.com.tw https://mis.twse.com.tw https://www.tpex.org.tw https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.exchangerate-api.com;
+        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://stock-portfolio-df6dd-default-rtdb.asia-southeast1.firebasedatabase.app https://*.asia-southeast1.firebasedatabase.app wss://*.asia-southeast1.firebasedatabase.app https://www.googleapis.com https://content.googleapis.com https://accounts.google.com https://stock-proxy.chicken7999.workers.dev https://ws.api.cnyes.com wss://ws.api.cnyes.com https://openapi.taifex.com.tw https://mis.taifex.com.tw https://openapi.twse.com.tw https://mis.twse.com.tw https://www.tpex.org.tw https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.exchangerate-api.com;
         frame-src https://stock-portfolio-df6dd.firebaseapp.com https://accounts.google.com https://apis.google.com https://content.googleapis.com https://docs.google.com https://drive.google.com;
         worker-src 'self' blob:;
         manifest-src 'self';
@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.1.0</title>
+    <title>我的投資組合 | Portfolio v6.2.0</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -83,6 +83,8 @@
         integrity="sha384-+/4lqMnmLqwbdHXshvGDmBTeWlNoPRdjXi4ZsiBj10EhQXaTBe3RF5JZktdSjug6" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"
         integrity="sha384-7TetnPNdXXu6qURzIEXWCwpXedGGBJSXIR5Cv0gOWTB34UD5TxPHx33PhjA6wFQ3" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"
+        integrity="sha384-f6/UpzjTjIXASlp20cArQsaRh1EvHVJd5kegy/gYR9W2D0a32TnEqUEiW4Zm/5O0" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <!-- v3.9.0: Google API for Drive Backup -->
     <script src="https://apis.google.com/js/api.js"></script>
     <script src="https://accounts.google.com/gsi/client"></script>
@@ -377,6 +379,24 @@
             border-color: #e5e7eb;
         }
 
+        /* v6.2.0: 即時報價跳動閃爍（台股紅漲綠跌慣例） */
+        @keyframes quoteFlashUp {
+            0% { background-color: rgba(239, 68, 68, 0.28); }
+            100% { background-color: transparent; }
+        }
+        @keyframes quoteFlashDown {
+            0% { background-color: rgba(34, 197, 94, 0.28); }
+            100% { background-color: transparent; }
+        }
+        .quote-flash-up {
+            animation: quoteFlashUp 0.7s ease-out;
+            border-radius: 4px;
+        }
+        .quote-flash-down {
+            animation: quoteFlashDown 0.7s ease-out;
+            border-radius: 4px;
+        }
+
         /* v3.6.0: 手機版 Modal 底部彈出優化 */
         @media (max-width: 640px) {
             .mobile-modal {
@@ -456,6 +476,24 @@
                             <span class="hidden sm:inline"> | 更新: {{ lastUpdated }}</span>
                         </div>
                         <div class="flex gap-1.5 sm:gap-2 items-center">
+                            <!-- v6.2.0: 即時報價開關（Firebase RTDB 串流：只更新畫面不寫 Firestore） -->
+                            <button @click="toggleLiveQuotes()"
+                                class="flex items-center gap-1.5 px-2 sm:px-2.5 py-2 text-xs sm:text-sm font-medium rounded-md border transition-all"
+                                :class="liveQuotesEnabled
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700 dark:hover:bg-emerald-900/60'
+                                    : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'"
+                                :title="liveStatusTooltip">
+                                <span v-if="liveBridgeStatus === 'live'" class="relative flex h-2 w-2">
+                                    <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                    <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                                </span>
+                                <span v-else-if="liveBridgeStatus === 'idle'" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
+                                <span v-else-if="liveBridgeStatus === 'connecting'" class="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+                                <span v-else-if="liveBridgeStatus === 'offline'" class="inline-block w-2 h-2 rounded-full bg-gray-400"></span>
+                                <i v-else class="fa-solid fa-bolt text-gray-400 text-xs"></i>
+                                <span class="whitespace-nowrap">即時</span>
+                            </button>
+
                             <!-- v5.38.0: 新增一鍵全部更新（依序更新台股 → 美股 → 期貨） -->
                             <button @click="fetchAllPrices()" :disabled="anyPriceUpdating"
                                 class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md shadow hover:bg-indigo-500 disabled:bg-indigo-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
@@ -1940,7 +1978,7 @@
                                             <div class="text-xs text-gray-500 dark:text-gray-400">{{ stock.symbol }}</div>
                                         </td>
                                         <td class="px-6 py-4 text-right font-medium dark:text-gray-300">
-                                            <div>{{ formatCurrency(stock.currentPrice, market.currency) }}</div>
+                                            <div class="inline-block px-1 -mx-1" :class="liveQuoteFlash[stock.id]">{{ formatCurrency(stock.currentPrice, market.currency) }}</div>
                                             <div class="text-xs"
                                                 :class="getPnlClass(stock.currentPrice - stock.previousClose)"
                                                 v-if="stock.previousClose">
@@ -2021,7 +2059,7 @@
                                     <div class="text-xs text-gray-500 dark:text-gray-400">{{ stock.symbol }}</div>
                                 </div>
                                 <div class="text-right">
-                                    <div class="text-lg font-bold dark:text-gray-200">{{ formatCurrency(stock.currentPrice, market.currency) }}</div>
+                                    <div class="text-lg font-bold dark:text-gray-200 inline-block px-1 -mx-1" :class="liveQuoteFlash[stock.id]">{{ formatCurrency(stock.currentPrice, market.currency) }}</div>
                                     <div class="text-xs font-bold"
                                         :class="getPnlClass(stock.currentPrice - stock.previousClose)"
                                         v-if="stock.previousClose">
@@ -2394,7 +2432,9 @@
                                         </td>
                                         <td class="px-4 py-3 text-right">{{ pos.contracts }} 口</td>
                                         <td class="px-4 py-3 text-right">{{ formatNumber(pos.entryPrice) }}</td>
-                                        <td class="px-4 py-3 text-right font-medium text-blue-600 dark:text-blue-400">{{ formatNumber(pos.currentPrice) }}</td>
+                                        <td class="px-4 py-3 text-right font-medium text-blue-600 dark:text-blue-400">
+                                            <span class="inline-block px-1 -mx-1" :class="liveQuoteFlash['fut_' + pos.id]">{{ formatNumber(pos.currentPrice) }}</span>
+                                        </td>
                                         <td class="px-4 py-3 text-right font-medium text-purple-600 dark:text-purple-300">
                                             <span v-if="showPrivacy">{{ formatCurrency(pos.marginUsed, pos.currency) }}</span>
                                             <span v-else>****</span>
@@ -2481,7 +2521,7 @@
                                 <div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-gray-700 text-xs">
                                     <div>
                                         <span class="text-gray-400 text-[10px] block">建倉 → 現價</span>
-                                        <span class="font-mono text-gray-700 dark:text-gray-200">{{ formatNumber(pos.entryPrice) }} → <strong class="text-blue-600 dark:text-blue-400">{{ formatNumber(pos.currentPrice) }}</strong></span>
+                                        <span class="font-mono text-gray-700 dark:text-gray-200">{{ formatNumber(pos.entryPrice) }} → <strong class="text-blue-600 dark:text-blue-400 inline-block px-1 -mx-1" :class="liveQuoteFlash['fut_' + pos.id]">{{ formatNumber(pos.currentPrice) }}</strong></span>
                                     </div>
                                     <div class="text-right">
                                         <span class="text-gray-400 text-[10px] block">原始保證金 / 曝險額</span>

@@ -102,6 +102,96 @@ class QuoteBridgePureTests(unittest.TestCase):
         hb = buf.pop_patch(force_heartbeat=True, now_ms=7000)
         self.assertEqual(hb, {'heartbeatAt': 7000})
 
+    def test_extract_tick_arg_compat(self):
+        self.assertEqual(qb.extract_tick_arg('T1'), 'T1')
+        self.assertEqual(qb.extract_tick_arg('TSE', 'T2'), 'T2')
+        self.assertIsNone(qb.extract_tick_arg())
+
+    def test_select_shioaji_futures_contracts_filters_aliases(self):
+        class FakeContract:
+            def __init__(self, code, dm):
+                self.code = code
+                self.delivery_month = dm
+
+        raw = [
+            FakeContract('MXFR1', '202612'),
+            FakeContract('MXFR2', '202701'),
+            FakeContract('MX1L6', '202612'),
+            FakeContract('MXFA7', '202701'),
+            FakeContract('MXFL6', '202612'),
+            FakeContract('MXFB7', '202702'),
+        ]
+        picked = qb.select_shioaji_futures_contracts(raw, limit=2)
+        self.assertEqual([c.code for c in picked], ['MXFL6', 'MXFA7'])
+
+    def test_apply_shioaji_us_tick_dual_track(self):
+        class FakeSession:
+            def __init__(self, name, is_ext):
+                self.name = name
+                self.is_extended_hours = is_ext
+
+        class FakeUsTick:
+            def __init__(self, code, close=0, ext_close=0, session=None):
+                self.code = code
+                self.close = close
+                self.price = close
+                self.ext_close = ext_close
+                self.session = session
+
+        buf = qb.QuoteBuffer()
+        prev_map = {'BRK.B': 460.0}
+        # 正規盤更新 p 與 pc
+        qb.apply_shioaji_us_tick(buf, FakeUsTick('BRK.B', close=465.2, session=FakeSession('Regular', False)), prev_map)
+        p1 = buf.pop_patch(now_ms=1000)
+        self.assertEqual(p1['us/BRK_DOT_B']['p'], 465.2)
+        self.assertEqual(p1['us/BRK_DOT_B']['pc'], 460.0)
+        self.assertNotIn('ext', p1['us/BRK_DOT_B'])
+
+        # 盤外時段只更新 ext，絕不動 p
+        qb.apply_shioaji_us_tick(buf, FakeUsTick('BRK.B', close=465.2, ext_close=466.5, session=FakeSession('AfterHours', True)), prev_map)
+        p2 = buf.pop_patch(now_ms=2000)
+        self.assertEqual(p2['us/BRK_DOT_B']['p'], 465.2)
+        self.assertEqual(p2['us/BRK_DOT_B']['ext'], 466.5)
+
+    def test_apply_shioaji_fop_tick_skips_simtrade(self):
+        class FakeFopTick:
+            def __init__(self, code, close, simtrade=0):
+                self.code = code
+                self.close = close
+                self.simtrade = simtrade
+
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=500)  # 清除初始 sources 標記
+        fmap = {'TXFL6': {'symbol': 'TX', 'contract_month': '202612', 'is_near': True}}
+        qb.apply_shioaji_fop_tick(buf, FakeFopTick('TXFL6', 99999, simtrade=1), fmap, 'day')
+        self.assertIsNone(buf.pop_patch(force_heartbeat=False, now_ms=1000))
+
+        qb.apply_shioaji_fop_tick(buf, FakeFopTick('TXFL6', 23500, simtrade=0), fmap, 'night')
+        patch = buf.pop_patch(now_ms=2000)
+        self.assertEqual(patch['futures/TX']['p'], 23500.0)
+        self.assertEqual(patch['futures/TX']['session'], 'night')
+        self.assertEqual(patch['futures/TX_202612']['p'], 23500.0)
+
+    def test_apply_shioaji_snapshot_supports_v2_reference(self):
+        class FakeSnap:
+            def __init__(self, code, close, reference, ext_close=0):
+                self.code = code
+                self.close = close
+                self.reference = reference
+                self.ext_close = ext_close
+                self.session = None
+
+        buf = qb.QuoteBuffer()
+        tw_prev, us_prev = {}, {}
+        qb.apply_shioaji_snapshot(buf, FakeSnap('2330', 1085, 1070), 'tw', tw_prev)
+        qb.apply_shioaji_snapshot(buf, FakeSnap('AAPL', 338.65, 341.43, ext_close=339.46), 'us', us_prev)
+        patch = buf.pop_patch(now_ms=3000)
+        self.assertEqual(tw_prev['2330'], 1070.0)
+        self.assertEqual(patch['tw/2330']['p'], 1085.0)
+        self.assertEqual(patch['tw/2330']['pc'], 1070.0)
+        self.assertEqual(patch['us/AAPL']['p'], 338.65)
+        self.assertEqual(patch['us/AAPL']['ext'], 339.46)
+
 
 if __name__ == '__main__':
     unittest.main()

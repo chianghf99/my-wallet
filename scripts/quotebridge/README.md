@@ -1,6 +1,6 @@
 # Mywallet 即時報價橋接器 (`scripts/quotebridge`)
 
-在 24 小時開機的 Windows PC 執行，將 **Shioaji（台股）+ Finnhub（美股正盤）+ Yahoo（美股盤外）+ 期交所 MIS（期貨日夜盤）** 的即時報價以 1 秒節流推送到 Firebase Realtime Database，供 `mystock.html` 即時跳動顯示。
+在 24 小時開機的 Windows PC 執行，透過 **永豐 Shioaji 1.8 單一連線全包（台股逐筆 + 美股複委託含盤外 + 台灣期貨日夜盤）**，並保留 **Finnhub WS / Yahoo v8 / 期交所 MIS** 作為自動備援，以 1 秒節流推送到 Firebase Realtime Database，供 `mystock.html` 即時跳動顯示。
 
 ## 1. Firebase Realtime Database 安全規則
 

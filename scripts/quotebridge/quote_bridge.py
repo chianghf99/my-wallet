@@ -72,6 +72,7 @@ TAIFEX_PRODUCTS = {
 }
 
 _SYMBOL_RE = re.compile(r'^([A-Z]{3})([A-L])(\d)-([FM])$')
+_FUT_CONTRACT_RE = re.compile(r'^[A-Z]{3}[A-L]\d$')
 
 
 def log(msg, level='INFO'):
@@ -227,6 +228,119 @@ def parse_taifex_mis_list(items, ref_year=None):
         return None, {}
     near_cm = sorted(by_month.keys())[0]
     return by_month[near_cm], by_month
+
+
+# --- Shioaji 1.8.1 相容輔助純函式 -----------------------------------------
+
+def extract_tick_arg(*args):
+    """相容 Shioaji 1.8.1 單參數 (tick,) 與舊版 (exchange, tick) callback。"""
+    return args[-1] if args else None
+
+
+def select_shioaji_futures_contracts(contracts, limit=2):
+    """過濾出具體月份期貨契約（排除 MXFR1/MXFR2 連續別名與週契約），依交割月排序。"""
+    by_month = {}
+    for c in contracts or []:
+        code = str(getattr(c, 'code', '') or '').strip().upper()
+        dm = str(getattr(c, 'delivery_month', '') or '').strip()
+        if not _FUT_CONTRACT_RE.match(code) or not dm:
+            continue
+        if dm not in by_month:
+            by_month[dm] = c
+    return [by_month[dm] for dm in sorted(by_month.keys())[:limit]]
+
+
+def _is_us_extended_session(session):
+    if session is None:
+        return False
+    is_ext = getattr(session, 'is_extended_hours', None)
+    if isinstance(is_ext, bool):
+        return is_ext
+    name = str(getattr(session, 'name', '') or session)
+    return any(tag in name for tag in ('PreMarket', 'AfterHours', 'Overnight'))
+
+
+def apply_shioaji_tw_tick(buf, tick, prev_close_map):
+    if tick is None or getattr(tick, 'simtrade', 0):
+        return
+    code = getattr(tick, 'code', None)
+    close = float(getattr(tick, 'close', 0) or 0)
+    if code and close > 0:
+        buf.update_tw(code, close, pc=(prev_close_map or {}).get(code))
+
+
+def apply_shioaji_us_tick(buf, tick, prev_close_map):
+    if tick is None:
+        return
+    code = getattr(tick, 'code', None)
+    if not code:
+        return
+    session = getattr(tick, 'session', None)
+    if _is_us_extended_session(session):
+        ext_p = float(getattr(tick, 'ext_close', 0) or getattr(tick, 'price', 0) or getattr(tick, 'close', 0) or 0)
+        if ext_p > 0:
+            buf.update_us(code, ext=ext_p)
+        return
+
+    reg_p = float(getattr(tick, 'close', 0) or getattr(tick, 'price', 0) or 0)
+    if reg_p > 0:
+        buf.update_us(code, p=reg_p, pc=(prev_close_map or {}).get(code))
+
+
+def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None):
+    if tick is None or getattr(tick, 'simtrade', 0):
+        return
+    code = getattr(tick, 'code', None)
+    meta = (fut_code_map or {}).get(code)
+    close = float(getattr(tick, 'close', 0) or 0)
+    if not meta or close <= 0:
+        return
+    sym = meta['symbol']
+    cm = meta['contract_month']
+    buf.update_futures(f"{sym}_{cm}", close, cm, session_name)
+    if meta.get('is_near'):
+        buf.update_futures(sym, close, cm, session_name)
+
+
+def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, session_name=None):
+    if snap is None:
+        return
+    code = getattr(snap, 'code', None)
+    if not code:
+        return
+    ref_p = float(getattr(snap, 'reference', 0) or getattr(snap, 'reference_price', 0) or 0)
+
+    if kind == 'tw':
+        if ref_p > 0 and prev_close_map is not None:
+            prev_close_map[code] = ref_p
+        last_p = float(getattr(snap, 'close', 0) or 0)
+        if last_p > 0:
+            buf.update_tw(code, last_p, pc=ref_p or None)
+    elif kind == 'us':
+        if ref_p > 0 and prev_close_map is not None:
+            prev_close_map[code] = ref_p
+        reg_p = float(getattr(snap, 'close', 0) or 0)
+        ext_p = float(getattr(snap, 'ext_close', 0) or 0)
+        if ext_p <= 0 and _is_us_extended_session(getattr(snap, 'session', None)):
+            last_p = float(getattr(snap, 'last_price', 0) or 0)
+            if last_p > 0:
+                ext_p = last_p
+        if reg_p > 0 or ext_p > 0:
+            buf.update_us(
+                code,
+                p=reg_p if reg_p > 0 else None,
+                pc=ref_p if ref_p > 0 else None,
+                ext=ext_p if ext_p > 0 else None,
+            )
+    elif kind == 'fut':
+        meta = (fut_code_map or {}).get(code)
+        last_p = float(getattr(snap, 'close', 0) or 0)
+        if meta and last_p > 0:
+            sym = meta['symbol']
+            cm = meta['contract_month']
+            buf.update_futures(f"{sym}_{cm}", last_p, cm, session_name)
+            if meta.get('is_near'):
+                buf.update_futures(sym, last_p, cm, session_name)
 
 
 class QuoteBuffer:
@@ -433,6 +547,9 @@ class QuoteBridge:
         self._subs_lock = threading.Lock()
         self._subs = {'tw': [], 'us': [], 'futures': []}
         self._tw_prev_close = {}
+        self._us_prev_close = {}
+        self._shioaji_us_live = False
+        self._shioaji_fut_live = False
 
     def get_subs(self):
         with self._subs_lock:
@@ -467,18 +584,27 @@ class QuoteBridge:
                     log(f"寫入 RTDB liveQuotes 失敗：{e}", 'WARN')
             self.stop_event.wait(1.0)
 
-    def _tw_shioaji_loop(self):
+    def _shioaji_unified_loop(self):
         if not self.cfg['shioaji_api_key'] or not self.cfg['shioaji_secret_key']:
             self.buf.set_source_status('tw', 'off')
             return
 
         import shioaji as sj
         api = None
-        subscribed = {}
+        sub_tw = {}
+        sub_us = {}
+        sub_fut = {}
+        fut_code_map = {}
+        cur_fut_session = [None]
 
         def safe_logout():
-            nonlocal api, subscribed
-            subscribed.clear()
+            nonlocal api
+            sub_tw.clear()
+            sub_us.clear()
+            sub_fut.clear()
+            fut_code_map.clear()
+            self._shioaji_us_live = False
+            self._shioaji_fut_live = False
             if api is not None:
                 try:
                     api.logout()
@@ -486,12 +612,50 @@ class QuoteBridge:
                     pass
                 api = None
 
+        def sync_group(wanted_map, sub_map, kind, session_name=None):
+            for key in list(sub_map.keys()):
+                if key not in wanted_map:
+                    c = sub_map.pop(key)
+                    try:
+                        api.unsubscribe(c, quote_type=sj.QuoteType.Tick, version=sj.QuoteVersion.v1)
+                    except Exception:
+                        pass
+
+            new_contracts = []
+            for key, contract in wanted_map.items():
+                if key not in sub_map and contract is not None:
+                    sub_map[key] = contract
+                    new_contracts.append(contract)
+
+            if new_contracts:
+                prev_map = self._us_prev_close if kind == 'us' else self._tw_prev_close
+                try:
+                    snaps = api.snapshots(new_contracts)
+                    for s in snaps:
+                        apply_shioaji_snapshot(
+                            self.buf, s, kind, prev_map,
+                            fut_code_map=fut_code_map, session_name=session_name,
+                        )
+                except Exception as e:
+                    log(f"Shioaji {kind} 初始快照略過：{e}", 'WARN')
+
+                for c in new_contracts:
+                    api.subscribe(c, quote_type=sj.QuoteType.Tick, version=sj.QuoteVersion.v1)
+
         while not self.stop_event.is_set():
-            active = self.force_live or is_tw_stock_hours()
-            tw_syms = self.get_subs()['tw']
-            if not active or not tw_syms:
+            subs = self.get_subs()
+            tw_active = (self.force_live or is_tw_stock_hours()) and bool(subs['tw'])
+            us_mode = 'regular' if self.force_live else get_us_session_mode()
+            us_active = (us_mode != 'closed') and bool(subs['us'])
+            fut_session = 'day' if self.force_live else get_futures_session_mode()
+            fut_active = bool(fut_session) and bool(subs['futures'])
+            cur_fut_session[0] = fut_session
+
+            if not (tw_active or us_active or fut_active):
                 safe_logout()
                 self.buf.set_source_status('tw', 'idle')
+                if not self.cfg['finnhub_api_key']:
+                    self.buf.set_source_status('us', 'idle')
                 self.stop_event.wait(15)
                 continue
 
@@ -502,54 +666,70 @@ class QuoteBridge:
                         api_key=self.cfg['shioaji_api_key'],
                         secret_key=self.cfg['shioaji_secret_key'],
                     )
-                    log('Shioaji 正式環境行情登入成功')
+                    log('Shioaji 1.8 正式環境行情登入成功（台股＋美股複委託＋期貨統一連線）')
 
                     @api.on_tick_stk_v1()
-                    def on_tick(exchange, tick):
-                        code = getattr(tick, 'code', None)
-                        close = float(getattr(tick, 'close', 0) or 0)
-                        if code and close > 0:
-                            pc = self._tw_prev_close.get(code)
-                            self.buf.update_tw(code, close, pc=pc)
+                    def on_tw_tick(*args):
+                        apply_shioaji_tw_tick(self.buf, extract_tick_arg(*args), self._tw_prev_close)
 
-                wanted = set(tw_syms)
-                # 退訂移除的股票
-                for sym in list(subscribed.keys()):
-                    if sym not in wanted:
-                        try:
-                            api.quote.unsubscribe(subscribed.pop(sym), quote_type=sj.constant.QuoteType.Tick)
-                        except Exception:
-                            subscribed.pop(sym, None)
+                    @api.on_tick_stk_us_v1()
+                    def on_us_tick(*args):
+                        apply_shioaji_us_tick(self.buf, extract_tick_arg(*args), self._us_prev_close)
 
-                # 新訂閱的股票：先取一次快照拿昨收（reference），再用 Tick 串流（嚴禁盤中輪詢快照）
-                new_contracts = []
-                for sym in sorted(wanted - set(subscribed.keys())):
-                    contract = api.Contracts.Stocks.get(sym)
-                    if contract:
-                        subscribed[sym] = contract
-                        new_contracts.append(contract)
+                    @api.on_tick_fop_v1()
+                    def on_fop_tick(*args):
+                        apply_shioaji_fop_tick(self.buf, extract_tick_arg(*args), fut_code_map, cur_fut_session[0])
 
-                if new_contracts:
-                    try:
-                        snaps = api.snapshots(new_contracts)
-                        for s in snaps:
-                            code = getattr(s, 'code', None)
-                            ref_p = float(getattr(s, 'reference_price', 0) or 0)
-                            last_p = float(getattr(s, 'close', 0) or 0)
-                            if code and ref_p > 0:
-                                self._tw_prev_close[code] = ref_p
-                            if code and last_p > 0:
-                                self.buf.update_tw(code, last_p, pc=ref_p or None)
-                    except Exception as e:
-                        log(f"Shioaji 初始快照略過：{e}", 'WARN')
+                # 1. 台股
+                wanted_tw = {}
+                if tw_active:
+                    for sym in sorted(set(subs['tw'])):
+                        c = api.contracts.get(sym, region='TW')
+                        if c:
+                            wanted_tw[sym] = c
+                sync_group(wanted_tw, sub_tw, 'tw')
+                self.buf.set_source_status('tw', 'live' if sub_tw else 'idle')
 
-                    for c in new_contracts:
-                        api.quote.subscribe(c, quote_type=sj.constant.QuoteType.Tick, version=sj.constant.QuoteVersion.v1)
+                # 2. 美股複委託
+                wanted_us = {}
+                if us_active:
+                    for sym in sorted(set(subs['us'])):
+                        c = api.contracts.get(sym, region='US')
+                        if c:
+                            wanted_us[sym] = c
+                sync_group(wanted_us, sub_us, 'us')
+                self._shioaji_us_live = bool(sub_us)
+                if self._shioaji_us_live:
+                    self.buf.set_source_status('us', 'live')
+                elif not us_active:
+                    self.buf.set_source_status('us', 'idle')
 
-                self.buf.set_source_status('tw', 'live')
+                # 3. 台灣期貨（日夜盤）
+                wanted_fut = {}
+                new_fut_meta = {}
+                if fut_active:
+                    for sym in sorted(set(subs['futures'])):
+                        prod = TAIFEX_PRODUCTS.get(sym)
+                        if not prod:
+                            continue
+                        picked = select_shioaji_futures_contracts(api.contracts.futures(prod['cid']), limit=2)
+                        for idx, c in enumerate(picked):
+                            wanted_fut[c.code] = c
+                            new_fut_meta[c.code] = {
+                                'symbol': sym,
+                                'contract_month': c.delivery_month,
+                                'is_near': idx == 0,
+                            }
+                fut_code_map.clear()
+                fut_code_map.update(new_fut_meta)
+                sync_group(wanted_fut, sub_fut, 'fut', session_name=fut_session)
+                self._shioaji_fut_live = bool(sub_fut)
+                if self._shioaji_fut_live:
+                    self.buf.set_source_status('futures', 'live')
+
                 self.stop_event.wait(10)
             except Exception as e:
-                log(f"Shioaji 台股串流異常，15 秒後重連：{e}", 'WARN')
+                log(f"Shioaji 統一串流異常，15 秒後重連：{e}", 'WARN')
                 self.buf.set_source_status('tw', 'error')
                 safe_logout()
                 self.stop_event.wait(15)
@@ -558,11 +738,13 @@ class QuoteBridge:
 
     def _us_finnhub_loop(self):
         if not self.cfg['finnhub_api_key']:
-            self.buf.set_source_status('us', 'off')
             return
 
         import websocket
         while not self.stop_event.is_set():
+            if self._shioaji_us_live:
+                self.stop_event.wait(15)
+                continue
             mode = 'regular' if self.force_live else get_us_session_mode()
             us_syms = self.get_subs()['us'][:50]
             if mode != 'regular' or not us_syms:
@@ -573,7 +755,7 @@ class QuoteBridge:
             current_syms = set(us_syms)
 
             def on_open(ws):
-                log(f"Finnhub WebSocket 已連線，訂閱 {len(current_syms)} 檔美股")
+                log(f"Finnhub 備援 WebSocket 已連線，訂閱 {len(current_syms)} 檔美股")
                 self.buf.set_source_status('us', 'live')
                 for s in sorted(current_syms):
                     ws.send(json.dumps({'type': 'subscribe', 'symbol': s}))
@@ -602,7 +784,7 @@ class QuoteBridge:
             wst.start()
 
             while wst.is_alive() and not self.stop_event.is_set():
-                if not self.force_live and get_us_session_mode() != 'regular':
+                if self._shioaji_us_live or (not self.force_live and get_us_session_mode() != 'regular'):
                     ws.close()
                     break
                 latest_syms = set(self.get_subs()['us'][:50])
@@ -626,6 +808,9 @@ class QuoteBridge:
 
     def _us_extended_yahoo_loop(self):
         while not self.stop_event.is_set():
+            if self._shioaji_us_live:
+                self.stop_event.wait(15)
+                continue
             mode = get_us_session_mode()
             us_syms = self.get_subs()['us']
             if not us_syms or (not self.force_live and mode == 'closed'):
@@ -634,12 +819,11 @@ class QuoteBridge:
                 self.stop_event.wait(20)
                 continue
 
-            # 正規盤中主要由 Finnhub 推送，Yahoo 每 60 秒補一次 pc/fullday 即可；盤外每 20 秒輪詢
             if mode == 'extended' or self.force_live:
                 self.buf.set_source_status('us', 'live')
 
             for sym in us_syms:
-                if self.stop_event.is_set():
+                if self.stop_event.is_set() or self._shioaji_us_live:
                     break
                 try:
                     url = f"https://query2.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?interval=1d&range=1d"
@@ -653,7 +837,7 @@ class QuoteBridge:
                             ext=parsed.get('ext'),
                         )
                 except Exception as e:
-                    log(f"Yahoo 美股補充 {sym} 失敗：{e}", 'WARN')
+                    log(f"Yahoo 美股備援 {sym} 失敗：{e}", 'WARN')
                 self.stop_event.wait(0.3)
 
             interval = 60 if (mode == 'regular' and not self.force_live) else 20
@@ -661,6 +845,9 @@ class QuoteBridge:
 
     def _futures_loop(self):
         while not self.stop_event.is_set():
+            if self._shioaji_fut_live:
+                self.stop_event.wait(10)
+                continue
             session = 'day' if self.force_live else get_futures_session_mode()
             fut_syms = self.get_subs()['futures']
             if not session or not fut_syms:
@@ -671,7 +858,7 @@ class QuoteBridge:
             market_type = '1' if session == 'night' else '0'
             any_ok = False
             for sym in fut_syms:
-                if self.stop_event.is_set():
+                if self.stop_event.is_set() or self._shioaji_fut_live:
                     break
                 prod = TAIFEX_PRODUCTS.get(sym)
                 if not prod:
@@ -706,20 +893,21 @@ class QuoteBridge:
                         for cm, entry in by_month.items():
                             self.buf.update_futures(f"{sym}_{cm}", entry['p'], cm, entry['session'])
                 except Exception as e:
-                    log(f"期交所 MIS {sym} 失敗：{e}", 'WARN')
+                    log(f"期交所 MIS 備援 {sym} 失敗：{e}", 'WARN')
                 self.stop_event.wait(0.3)
 
-            self.buf.set_source_status('futures', 'live' if any_ok else 'idle')
+            if not self._shioaji_fut_live:
+                self.buf.set_source_status('futures', 'live' if any_ok else 'idle')
             self.stop_event.wait(5)
 
     def run(self):
         threads = [
             threading.Thread(target=self._subscription_loop, name='rtdb-subs', daemon=True),
             threading.Thread(target=self._flush_loop, name='rtdb-flush', daemon=True),
-            threading.Thread(target=self._tw_shioaji_loop, name='tw-shioaji', daemon=True),
-            threading.Thread(target=self._us_finnhub_loop, name='us-finnhub', daemon=True),
-            threading.Thread(target=self._us_extended_yahoo_loop, name='us-yahoo-ext', daemon=True),
-            threading.Thread(target=self._futures_loop, name='tw-futures', daemon=True),
+            threading.Thread(target=self._shioaji_unified_loop, name='shioaji-all', daemon=True),
+            threading.Thread(target=self._us_finnhub_loop, name='us-finnhub-backup', daemon=True),
+            threading.Thread(target=self._us_extended_yahoo_loop, name='us-yahoo-backup', daemon=True),
+            threading.Thread(target=self._futures_loop, name='tw-futures-backup', daemon=True),
         ]
         for t in threads:
             t.start()

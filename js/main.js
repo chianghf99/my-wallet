@@ -276,7 +276,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 });
 
                 const liveStatusTooltip = computed(() => {
-                    if (!liveQuotesEnabled.value) return '點擊開啟即時報價串流（Shioaji 台股 + Finnhub 美股 + 期貨）';
+                    if (!liveQuotesEnabled.value) return '點擊開啟即時報價串流（永豐 Shioaji 台股／美股複委託／期貨）';
                     const d = liveQuotesData.value;
                     if (!d) return '即時報價已開啟：連線中…（若持續未收到，請確認 Windows 橋接器與 RTDB Rules）';
                     const status = liveBridgeStatus.value;

@@ -37,10 +37,10 @@ def main():
     sim = sj.Shioaji(simulation=True)
     accounts = sim.login(api_key=api_key, secret_key=secret_key)
     print(f"   模擬登入成功，回傳帳戶數：{len(accounts)}")
-    c2330 = sim.Contracts.Stocks.get('2330')
+    c2330 = sim.contracts.get('2330', region='TW')
     if c2330:
         snaps = sim.snapshots([c2330])
-        print(f"   模擬合約與快照查詢成功（回傳 {len(snaps)} 筆）")
+        print(f"   模擬台股快照成功（回傳 {len(snaps)} 筆）")
     sim.logout()
 
     print('2) 測試正式環境唯讀行情 (simulation=False)...')
@@ -48,10 +48,15 @@ def main():
     try:
         prod_accounts = prod.login(api_key=api_key, secret_key=secret_key)
         print(f"   ✅ 正式環境登入成功！帳戶數：{len(prod_accounts)}")
-        c_prod = prod.Contracts.Stocks.get('2330')
-        if c_prod:
-            snaps = prod.snapshots([c_prod])
-            print(f"   ✅ 正式環境快照查詢成功（回傳 {len(snaps)} 筆）")
+        checks = []
+        c_tw = prod.contracts.get('2330', region='TW')
+        c_us = prod.contracts.get('AAPL', region='US')
+        f_tx = [c for c in (prod.contracts.futures('TXF') or []) if len(c.code) == 5][:1]
+        for label, c in (('台股', c_tw), ('美股', c_us), ('期貨', f_tx[0] if f_tx else None)):
+            if c:
+                snaps = prod.snapshots([c])
+                checks.append(f"{label}({len(snaps)})")
+        print(f"   ✅ 正式環境三市場快照成功：{', '.join(checks)}")
     except Exception as e:
         print(f"   ⚠️ 正式環境尚無法登入或取價：{e}")
         print('   （若永豐後台規定需先完成一筆模擬下單測試才解鎖正式權限，請到永豐 API 管理頁面確認或暫時勾選交易權限跑一次模擬單。）')

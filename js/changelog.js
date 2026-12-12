@@ -15,7 +15,7 @@ export const stockChangelog = [
     {
         version: "v6.2.0", date: "2026-12-12",
         items: [
-            "<strong>即時報價串流正式上線（Shioaji 台股 + Finnhub 美股 + 期貨）</strong>：頂端操作列新增「即時」開關與連線狀態燈（脈動綠燈＝串流中、黃燈＝在線休市待命、灰燈＝橋接器離線），透過 Firebase Realtime Database 接收 Windows 常駐橋接器推送的即時報價，價格跳動時附帶紅漲綠跌底色閃爍提示。",
+            "<strong>即時報價串流正式上線（永豐 Shioaji 單一連線全包台股 + 美股複委託 + 期貨）</strong>：頂端操作列新增「即時」開關與連線狀態燈（脈動綠燈＝串流中、黃燈＝在線休市待命、灰燈＝橋接器離線），透過 Firebase Realtime Database 接收 Windows 常駐橋接器推送的逐筆報價，價格跳動時附帶紅漲綠跌底色閃爍提示（Finnhub / Yahoo / MIS 自動退居備援）。",
             "<strong>記憶體隔離與雙軌保護</strong>：即時跳動僅更新畫面呈現與損益試算，<strong>絕不自動寫入 Firestore 或覆蓋每日快照</strong>；美股盤前／盤後／夜盤維持僅更新盤外參考價（<code>extendedPrice</code>），正規盤官方主價不受盤外低流動性影響；關閉開關即刻還原回帳本基底價格。",
             "<strong>動態訂閱零個資設計</strong>：前端僅把有效持股與期貨的純代號清單寫入 <code>liveSubscriptions</code>（不含股數、成本或金額），新增或清倉標的會自動同步給本機橋接器訂閱／退訂。"
         ]

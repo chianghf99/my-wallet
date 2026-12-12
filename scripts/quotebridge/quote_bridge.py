@@ -70,6 +70,10 @@ TAIFEX_PRODUCTS = {
     'CDF': {'cid': 'CDF', 'kind': '4'},
     'QFF': {'cid': 'QFF', 'kind': '4'},
 }
+PINNED_FUTURES_SYMBOLS = ('MTX', 'TMF')
+SPREAD_CIDS = ('MXF', 'TMF')
+CID_TO_LABEL = {'MXF': '小臺', 'TMF': '微臺'}
+LOCAL_SPREAD_PATH = LOG_PATH.parent / 'live_futures_spread.json'
 
 _SYMBOL_RE = re.compile(r'^([A-Z]{3})([A-L])(\d)-([FM])$')
 _FUT_CONTRACT_RE = re.compile(r'^[A-Z]{3}[A-L]\d$')
@@ -287,7 +291,231 @@ def apply_shioaji_us_tick(buf, tick, prev_close_map):
         buf.update_us(code, p=reg_p, pc=(prev_close_map or {}).get(code))
 
 
-def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None):
+def format_spread_code(cid, near_code, far_code):
+    prefix = str(cid or '').upper()
+    far_s = str(far_code or '').upper()
+    suffix = far_s[len(prefix):] if prefix and far_s.startswith(prefix) else far_s
+    return f"{str(near_code or '').upper()}/{suffix}"
+
+
+def select_shioaji_futures_spread(combos, near_code, far_code):
+    """從 api.contracts.combo_futures(cid) 選出指定近/次月的 TimeSpread 組合契約（排除週期貨）。"""
+    near_u = str(near_code or '').strip().upper()
+    far_u = str(far_code or '').strip().upper()
+    for cb in combos or []:
+        ct = getattr(cb, 'combo_type', None)
+        ct_name = getattr(ct, 'name', None) or str(ct or '').split('.')[-1]
+        if ct_name != 'TimeSpread':
+            continue
+        legs = getattr(cb, 'legs', None) or []
+        if len(legs) != 2:
+            continue
+        l0 = str(getattr(legs[0], 'code', '') or '').strip().upper()
+        l1 = str(getattr(legs[1], 'code', '') or '').strip().upper()
+        if l0 == near_u and l1 == far_u:
+            return cb
+    return None
+
+
+def _extract_first_level(prices, vols):
+    """擷取五檔第一檔 (price, vol)；價差可為 0 或負數，僅量 <= 0 視為無報價。"""
+    p0 = prices[0] if isinstance(prices, (list, tuple)) and prices else (
+        None if isinstance(prices, (list, tuple)) else prices
+    )
+    v0 = vols[0] if isinstance(vols, (list, tuple)) and vols else (
+        0 if isinstance(vols, (list, tuple)) else vols
+    )
+    try:
+        vol_i = int(float(v0)) if v0 not in (None, '') else 0
+    except (TypeError, ValueError):
+        vol_i = 0
+    if vol_i <= 0 or p0 is None:
+        return None, 0
+    try:
+        return round(float(p0), 2), vol_i
+    except (TypeError, ValueError):
+        return None, 0
+
+
+class LocalSpreadStore:
+    """執行緒安全的本機期貨跨月價差狀態池，供下游轉倉監控毫秒級讀取。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._products = {}
+        self._session = None
+        self._source = 'shioaji'
+        self._dirty = False
+
+    def configure_product(self, cid, near_code, next_code, near_month, next_month, spread_code):
+        with self._lock:
+            cur = self._products.get(cid)
+            label = CID_TO_LABEL.get(cid, cid)
+            pair = f"{label}{near_month} -> {label}{next_month}"
+            if cur and cur.get('near_code') == near_code and cur.get('next_code') == next_code and cur.get('spread_code') == spread_code:
+                return
+            keep_near = cur.get('near_last') if (cur and cur.get('near_code') in (None, near_code)) else None
+            keep_next = cur.get('next_last') if (cur and cur.get('next_code') in (None, next_code)) else None
+            self._products[cid] = {
+                'cid': cid,
+                'near_code': near_code,
+                'next_code': next_code,
+                'near_month': near_month,
+                'next_month': next_month,
+                'spread_code': spread_code,
+                'pair': pair,
+                'near_last': keep_near,
+                'next_last': keep_next,
+                'last_diff': round(keep_next - keep_near, 2) if (keep_near is not None and keep_next is not None) else None,
+                'spread_last': None,
+                'spread_vol': 0,
+                'spread_bid1': None,
+                'spread_bid1_vol': 0,
+                'spread_ask1': None,
+                'spread_ask1_vol': 0,
+                'spread_ts': None,
+            }
+            self._dirty = True
+
+    def set_session(self, session, source=None):
+        with self._lock:
+            if session != self._session or (source and source != self._source):
+                self._session = session
+                if source:
+                    self._source = source
+                self._dirty = True
+
+    def update_leg(self, cid, is_near, price, session, source='shioaji', ts=None):
+        if cid not in SPREAD_CIDS or price is None or price <= 0:
+            return
+        with self._lock:
+            rec = self._products.setdefault(cid, {'cid': cid})
+            field = 'near_last' if is_near else 'next_last'
+            val = round(float(price), 2)
+            changed = rec.get(field) != val or self._session != session or self._source != source
+            rec[field] = val
+            if rec.get('near_last') is not None and rec.get('next_last') is not None:
+                rec['last_diff'] = round(rec['next_last'] - rec['near_last'], 2)
+            if session:
+                self._session = session
+            if source:
+                self._source = source
+            if changed:
+                rec['spread_ts'] = int(ts or time.time() * 1000)
+                self._dirty = True
+
+    def update_spread_tick(self, cid, close, total_volume, volume, session, source='shioaji', ts=None):
+        if cid not in SPREAD_CIDS or close is None:
+            return
+        try:
+            tot_v = int(float(total_volume or 0))
+        except (TypeError, ValueError):
+            tot_v = 0
+        try:
+            tick_v = int(float(volume or 0))
+        except (TypeError, ValueError):
+            tick_v = 0
+        if tot_v <= 0 and tick_v <= 0:
+            return
+        val = round(float(close), 2)
+        eff_vol = tot_v if tot_v > 0 else tick_v
+        with self._lock:
+            rec = self._products.setdefault(cid, {'cid': cid})
+            changed = (
+                rec.get('spread_last') != val
+                or rec.get('spread_vol') != eff_vol
+                or self._session != session
+            )
+            rec['spread_last'] = val
+            rec['spread_vol'] = eff_vol
+            if session:
+                self._session = session
+            if source:
+                self._source = source
+            if changed:
+                rec['spread_ts'] = int(ts or time.time() * 1000)
+                self._dirty = True
+
+    def update_spread_bidask(self, cid, bid1, bid1_vol, ask1, ask1_vol, session, source='shioaji', ts=None):
+        if cid not in SPREAD_CIDS:
+            return
+        with self._lock:
+            rec = self._products.setdefault(cid, {'cid': cid})
+            changed = (
+                rec.get('spread_bid1') != bid1
+                or rec.get('spread_bid1_vol') != bid1_vol
+                or rec.get('spread_ask1') != ask1
+                or rec.get('spread_ask1_vol') != ask1_vol
+                or self._session != session
+            )
+            rec['spread_bid1'] = bid1
+            rec['spread_bid1_vol'] = bid1_vol
+            rec['spread_ask1'] = ask1
+            rec['spread_ask1_vol'] = ask1_vol
+            if session:
+                self._session = session
+            if source:
+                self._source = source
+            if changed:
+                rec['spread_ts'] = int(ts or time.time() * 1000)
+                self._dirty = True
+
+    def update_spread_snapshot(self, cid, snap, session, source='shioaji', ts=None):
+        if snap is None or cid not in SPREAD_CIDS:
+            return
+        tot_v = int(float(getattr(snap, 'total_volume', 0) or 0))
+        close = getattr(snap, 'close', None)
+        if tot_v > 0 and close is not None:
+            self.update_spread_tick(cid, float(close), tot_v, getattr(snap, 'volume', 0), session, source=source, ts=ts)
+        bid1, bid1_vol = _extract_first_level(getattr(snap, 'buy_price', None), getattr(snap, 'buy_volume', None))
+        ask1, ask1_vol = _extract_first_level(getattr(snap, 'sell_price', None), getattr(snap, 'sell_volume', None))
+        self.update_spread_bidask(cid, bid1, bid1_vol, ask1, ask1_vol, session, source=source, ts=ts)
+
+    def pop_payload(self, force=False, now=None):
+        with self._lock:
+            if not self._dirty and not force:
+                return None
+            self._dirty = False
+            ts_now = float(now if now is not None else time.time())
+            return {
+                'updated_at': round(ts_now, 3),
+                'updated_iso': datetime.fromtimestamp(ts_now, TZ_TAIPEI).strftime('%Y-%m-%d %H:%M:%S'),
+                'source': self._source,
+                'session': self._session,
+                'products': {k: dict(v) for k, v in self._products.items()},
+            }
+
+
+def apply_shioaji_spread_tick(store, tick, spread_code_map, session_name=None):
+    if store is None or tick is None or getattr(tick, 'simtrade', 0):
+        return False
+    code = str(getattr(tick, 'code', '') or '').strip().upper()
+    cid = (spread_code_map or {}).get(code)
+    if not cid:
+        return False
+    close = getattr(tick, 'close', None)
+    tot_v = getattr(tick, 'total_volume', None)
+    if tot_v is None:
+        tot_v = getattr(tick, 'vol_sum', 0)
+    vol = getattr(tick, 'volume', 0)
+    store.update_spread_tick(cid, close, tot_v, vol, session_name, source='shioaji')
+    return True
+
+
+def apply_shioaji_spread_bidask(store, bidask, spread_code_map, session_name=None):
+    if store is None or bidask is None or getattr(bidask, 'simtrade', 0):
+        return False
+    code = str(getattr(bidask, 'code', '') or '').strip().upper()
+    cid = (spread_code_map or {}).get(code)
+    if not cid:
+        return False
+    bid1, bid1_vol = _extract_first_level(getattr(bidask, 'bid_price', None), getattr(bidask, 'bid_volume', None))
+    ask1, ask1_vol = _extract_first_level(getattr(bidask, 'ask_price', None), getattr(bidask, 'ask_volume', None))
+    store.update_spread_bidask(cid, bid1, bid1_vol, ask1, ask1_vol, session_name, source='shioaji')
+    return True
+
+
+def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None, spread_store=None):
     if tick is None or getattr(tick, 'simtrade', 0):
         return
     code = getattr(tick, 'code', None)
@@ -295,11 +523,14 @@ def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None):
     close = float(getattr(tick, 'close', 0) or 0)
     if not meta or close <= 0:
         return
-    sym = meta['symbol']
-    cm = meta['contract_month']
-    buf.update_futures(f"{sym}_{cm}", close, cm, session_name)
-    if meta.get('is_near'):
-        buf.update_futures(sym, close, cm, session_name)
+    if meta.get('to_rtdb', True):
+        sym = meta['symbol']
+        cm = meta['contract_month']
+        buf.update_futures(f"{sym}_{cm}", close, cm, session_name)
+        if meta.get('is_near'):
+            buf.update_futures(sym, close, cm, session_name)
+    if spread_store is not None and meta.get('cid') in SPREAD_CIDS:
+        spread_store.update_leg(meta['cid'], bool(meta.get('is_near')), close, session_name, source='shioaji')
 
 
 def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, session_name=None):
@@ -336,11 +567,14 @@ def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, s
         meta = (fut_code_map or {}).get(code)
         last_p = float(getattr(snap, 'close', 0) or 0)
         if meta and last_p > 0:
-            sym = meta['symbol']
-            cm = meta['contract_month']
-            buf.update_futures(f"{sym}_{cm}", last_p, cm, session_name)
-            if meta.get('is_near'):
-                buf.update_futures(sym, last_p, cm, session_name)
+            if meta.get('to_rtdb', True):
+                sym = meta['symbol']
+                cm = meta['contract_month']
+                buf.update_futures(f"{sym}_{cm}", last_p, cm, session_name)
+                if meta.get('is_near'):
+                    buf.update_futures(sym, last_p, cm, session_name)
+            return meta
+    return None
 
 
 class QuoteBuffer:
@@ -543,6 +777,7 @@ class QuoteBridge:
         self.force_live = force_live
         self.rtdb = FirebaseRtdbClient(cfg)
         self.buf = QuoteBuffer()
+        self.spread_store = LocalSpreadStore()
         self.stop_event = threading.Event()
         self._subs_lock = threading.Lock()
         self._subs = {'tw': [], 'us': [], 'futures': []}
@@ -570,8 +805,20 @@ class QuoteBridge:
                 log(f"讀取 RTDB 訂閱清單失敗：{e}", 'WARN')
             self.stop_event.wait(30)
 
+    def _write_local_spread(self, payload):
+        if not payload or not payload.get('products'):
+            return
+        try:
+            LOCAL_SPREAD_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = LOCAL_SPREAD_PATH.with_suffix('.json.tmp')
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp_path, LOCAL_SPREAD_PATH)
+        except Exception as e:
+            log(f"寫入本機期貨價差快照失敗：{e}", 'WARN')
+
     def _flush_loop(self):
         last_hb = 0.0
+        last_spread_hb = 0.0
         while not self.stop_event.is_set():
             now = time.time()
             force_hb = (now - last_hb) >= 30.0
@@ -582,6 +829,11 @@ class QuoteBridge:
                     last_hb = now
                 except Exception as e:
                     log(f"寫入 RTDB liveQuotes 失敗：{e}", 'WARN')
+            force_sp_hb = (now - last_spread_hb) >= 15.0
+            sp_payload = self.spread_store.pop_payload(force=force_sp_hb, now=now)
+            if sp_payload and sp_payload.get('products'):
+                self._write_local_spread(sp_payload)
+                last_spread_hb = now
             self.stop_event.wait(1.0)
 
     def _shioaji_unified_loop(self):
@@ -594,7 +846,9 @@ class QuoteBridge:
         sub_tw = {}
         sub_us = {}
         sub_fut = {}
+        sub_spread = {}
         fut_code_map = {}
+        spread_code_map = {}
         cur_fut_session = [None]
 
         def safe_logout():
@@ -602,9 +856,15 @@ class QuoteBridge:
             sub_tw.clear()
             sub_us.clear()
             sub_fut.clear()
+            sub_spread.clear()
             fut_code_map.clear()
+            spread_code_map.clear()
             self._shioaji_us_live = False
             self._shioaji_fut_live = False
+            self.spread_store.set_session(None, 'shioaji')
+            sp_off = self.spread_store.pop_payload(force=False)
+            if sp_off and sp_off.get('products'):
+                self._write_local_spread(sp_off)
             if api is not None:
                 try:
                     api.logout()
@@ -632,15 +892,48 @@ class QuoteBridge:
                 try:
                     snaps = api.snapshots(new_contracts)
                     for s in snaps:
-                        apply_shioaji_snapshot(
+                        meta = apply_shioaji_snapshot(
                             self.buf, s, kind, prev_map,
                             fut_code_map=fut_code_map, session_name=session_name,
                         )
+                        if kind == 'fut' and meta and meta.get('cid') in SPREAD_CIDS:
+                            last_p = float(getattr(s, 'close', 0) or 0)
+                            if last_p > 0:
+                                self.spread_store.update_leg(meta['cid'], bool(meta.get('is_near')), last_p, session_name, source='shioaji')
                 except Exception as e:
                     log(f"Shioaji {kind} 初始快照略過：{e}", 'WARN')
 
                 for c in new_contracts:
                     api.subscribe(c, quote_type=sj.QuoteType.Tick, version=sj.QuoteVersion.v1)
+
+        def sync_spreads(wanted_spreads, session_name):
+            for key in list(sub_spread.keys()):
+                if key not in wanted_spreads:
+                    c_old = sub_spread.pop(key)
+                    for qt in (sj.QuoteType.Tick, sj.QuoteType.BidAsk):
+                        try:
+                            api.unsubscribe(c_old, quote_type=qt, version=sj.QuoteVersion.v1)
+                        except Exception:
+                            pass
+
+            for key, info in wanted_spreads.items():
+                if key in sub_spread:
+                    continue
+                combo_c = info['combo']
+                cid = info['cid']
+                sub_spread[key] = combo_c
+                try:
+                    snaps = api.snapshots([combo_c])
+                    for s in snaps:
+                        scode = str(getattr(s, 'code', '') or '').strip().upper()
+                        if scode:
+                            spread_code_map[scode] = cid
+                        self.spread_store.update_spread_snapshot(cid, s, session_name, source='shioaji')
+                except Exception as e:
+                    log(f"Shioaji 價差 {key} 初始快照略過：{e}", 'WARN')
+                for qt in (sj.QuoteType.Tick, sj.QuoteType.BidAsk):
+                    api.subscribe(combo_c, quote_type=qt, version=sj.QuoteVersion.v1)
+                log(f"已訂閱期貨跨月價差即時行情：{key} (Tick + BidAsk)")
 
         while not self.stop_event.is_set():
             subs = self.get_subs()
@@ -648,7 +941,9 @@ class QuoteBridge:
             us_mode = 'regular' if self.force_live else get_us_session_mode()
             us_active = (us_mode != 'closed') and bool(subs['us'])
             fut_session = 'day' if self.force_live else get_futures_session_mode()
-            fut_active = bool(fut_session) and bool(subs['futures'])
+            fut_subs_rtdb = set(subs['futures'])
+            fut_syms_all = sorted(fut_subs_rtdb | set(PINNED_FUTURES_SYMBOLS))
+            fut_active = bool(fut_session) and bool(fut_syms_all)
             cur_fut_session[0] = fut_session
 
             if not (tw_active or us_active or fut_active):
@@ -666,7 +961,7 @@ class QuoteBridge:
                         api_key=self.cfg['shioaji_api_key'],
                         secret_key=self.cfg['shioaji_secret_key'],
                     )
-                    log('Shioaji 1.8 正式環境行情登入成功（台股＋美股複委託＋期貨統一連線）')
+                    log('Shioaji 1.8 正式環境行情登入成功（台股＋美股複委託＋期貨／價差統一連線）')
 
                     @api.on_tick_stk_v1()
                     def on_tw_tick(*args):
@@ -678,7 +973,18 @@ class QuoteBridge:
 
                     @api.on_tick_fop_v1()
                     def on_fop_tick(*args):
-                        apply_shioaji_fop_tick(self.buf, extract_tick_arg(*args), fut_code_map, cur_fut_session[0])
+                        tick = extract_tick_arg(*args)
+                        if not apply_shioaji_spread_tick(self.spread_store, tick, spread_code_map, cur_fut_session[0]):
+                            apply_shioaji_fop_tick(
+                                self.buf, tick, fut_code_map, cur_fut_session[0],
+                                spread_store=self.spread_store,
+                            )
+
+                    @api.on_bidask_fop_v1()
+                    def on_fop_bidask(*args):
+                        apply_shioaji_spread_bidask(
+                            self.spread_store, extract_tick_arg(*args), spread_code_map, cur_fut_session[0],
+                        )
 
                 # 1. 台股
                 wanted_tw = {}
@@ -704,28 +1010,67 @@ class QuoteBridge:
                 elif not us_active:
                     self.buf.set_source_status('us', 'idle')
 
-                # 3. 台灣期貨（日夜盤）
+                # 3. 台灣期貨（日夜盤單式＋固定訂閱小台/微台跨月價差 TimeSpread）
                 wanted_fut = {}
                 new_fut_meta = {}
+                picked_by_cid = {}
                 if fut_active:
-                    for sym in sorted(set(subs['futures'])):
+                    self.spread_store.set_session(fut_session, 'shioaji')
+                    for sym in fut_syms_all:
                         prod = TAIFEX_PRODUCTS.get(sym)
                         if not prod:
                             continue
-                        picked = select_shioaji_futures_contracts(api.contracts.futures(prod['cid']), limit=2)
+                        cid = prod['cid']
+                        picked = select_shioaji_futures_contracts(api.contracts.futures(cid), limit=2)
+                        if cid in SPREAD_CIDS and len(picked) >= 2:
+                            picked_by_cid[cid] = picked[:2]
+                            near_c, far_c = picked[0], picked[1]
+                            sp_code = format_spread_code(cid, near_c.code, far_c.code)
+                            self.spread_store.configure_product(
+                                cid, near_c.code, far_c.code, near_c.delivery_month, far_c.delivery_month, sp_code
+                            )
+                        to_rtdb = sym in fut_subs_rtdb
                         for idx, c in enumerate(picked):
                             wanted_fut[c.code] = c
                             new_fut_meta[c.code] = {
                                 'symbol': sym,
+                                'cid': cid,
                                 'contract_month': c.delivery_month,
                                 'is_near': idx == 0,
+                                'to_rtdb': to_rtdb,
                             }
+                else:
+                    self.spread_store.set_session(None, 'shioaji')
                 fut_code_map.clear()
                 fut_code_map.update(new_fut_meta)
                 sync_group(wanted_fut, sub_fut, 'fut', session_name=fut_session)
+
+                wanted_spreads = {}
+                new_spread_codes = {}
+                if fut_active:
+                    for cid in SPREAD_CIDS:
+                        pair = picked_by_cid.get(cid)
+                        if not pair or len(pair) < 2:
+                            continue
+                        near_c, far_c = pair[0], pair[1]
+                        sp_code = format_spread_code(cid, near_c.code, far_c.code)
+                        self.spread_store.configure_product(
+                            cid, near_c.code, far_c.code, near_c.delivery_month, far_c.delivery_month, sp_code
+                        )
+                        combo_c = select_shioaji_futures_spread(api.contracts.combo_futures(cid), near_c.code, far_c.code)
+                        if combo_c is not None:
+                            wanted_spreads[sp_code] = {'cid': cid, 'combo': combo_c}
+                            new_spread_codes[sp_code] = cid
+                            new_spread_codes[f"{near_c.code}/{far_c.code}".upper()] = cid
+                spread_code_map.clear()
+                spread_code_map.update(new_spread_codes)
+                sync_spreads(wanted_spreads, fut_session)
+
                 self._shioaji_fut_live = bool(sub_fut)
-                if self._shioaji_fut_live:
+                if self._shioaji_fut_live and fut_subs_rtdb:
                     self.buf.set_source_status('futures', 'live')
+                elif not fut_subs_rtdb:
+                    self.buf.set_source_status('futures', 'idle')
 
                 self.stop_event.wait(10)
             except Exception as e:
@@ -849,7 +1194,8 @@ class QuoteBridge:
                 self.stop_event.wait(10)
                 continue
             session = 'day' if self.force_live else get_futures_session_mode()
-            fut_syms = self.get_subs()['futures']
+            rtdb_fut_syms = set(self.get_subs()['futures'])
+            fut_syms = sorted(rtdb_fut_syms | set(PINNED_FUTURES_SYMBOLS))
             if not session or not fut_syms:
                 self.buf.set_source_status('futures', 'idle')
                 self.stop_event.wait(15)
@@ -863,12 +1209,13 @@ class QuoteBridge:
                 prod = TAIFEX_PRODUCTS.get(sym)
                 if not prod:
                     continue
+                cid = prod['cid']
                 try:
                     body = {
                         'MarketType': market_type,
                         'SymbolType': 'F',
                         'KindID': prod['kind'],
-                        'CID': prod['cid'],
+                        'CID': cid,
                         'ExpireMonth': '',
                         'RowSize': '全部',
                         'PageNo': '',
@@ -888,10 +1235,17 @@ class QuoteBridge:
                     items = ((res or {}).get('RtData') or {}).get('QuoteList') or []
                     near, by_month = parse_taifex_mis_list(items)
                     if near:
-                        any_ok = True
-                        self.buf.update_futures(sym, near['p'], near['contractMonth'], near['session'])
-                        for cm, entry in by_month.items():
-                            self.buf.update_futures(f"{sym}_{cm}", entry['p'], cm, entry['session'])
+                        if sym in rtdb_fut_syms:
+                            any_ok = True
+                            self.buf.update_futures(sym, near['p'], near['contractMonth'], near['session'])
+                            for cm, entry in by_month.items():
+                                self.buf.update_futures(f"{sym}_{cm}", entry['p'], cm, entry['session'])
+                        if cid in SPREAD_CIDS:
+                            months = sorted(by_month.keys())
+                            if months:
+                                self.spread_store.update_leg(cid, True, by_month[months[0]]['p'], session, source='mis')
+                            if len(months) >= 2:
+                                self.spread_store.update_leg(cid, False, by_month[months[1]]['p'], session, source='mis')
                 except Exception as e:
                     log(f"期交所 MIS 備援 {sym} 失敗：{e}", 'WARN')
                 self.stop_event.wait(0.3)

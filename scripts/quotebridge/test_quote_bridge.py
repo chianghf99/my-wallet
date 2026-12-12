@@ -192,6 +192,116 @@ class QuoteBridgePureTests(unittest.TestCase):
         self.assertEqual(patch['us/AAPL']['p'], 338.65)
         self.assertEqual(patch['us/AAPL']['ext'], 339.46)
 
+    def test_select_shioaji_futures_spread_filters_weekly(self):
+        class FakeLeg:
+            def __init__(self, code):
+                self.code = code
+
+        class FakeCombo:
+            def __init__(self, combo_type, legs):
+                self.combo_type = combo_type
+                self.legs = [FakeLeg(c) for c in legs]
+
+        combos = [
+            FakeCombo('ComboType.WeeklyTimeSpread', ['MXFL6', 'MX4L6']),
+            FakeCombo('ComboType.TimeSpread', ['MXFL6', 'MXFB7']),
+            FakeCombo('ComboType.TimeSpread', ['MXFL6', 'MXFA7']),
+        ]
+        picked = qb.select_shioaji_futures_spread(combos, 'MXFL6', 'MXFA7')
+        self.assertIsNotNone(picked)
+        self.assertEqual([l.code for l in picked.legs], ['MXFL6', 'MXFA7'])
+        self.assertIsNone(qb.select_shioaji_futures_spread(combos, 'MXFL6', 'MX4L6'))
+        self.assertEqual(qb.format_spread_code('MXF', 'MXFL6', 'MXFA7'), 'MXFL6/A7')
+        self.assertEqual(qb.format_spread_code('TMF', 'TMFL6', 'TMFA7'), 'TMFL6/A7')
+
+    def test_local_spread_store_zero_negative_and_snapshot(self):
+        class FakeSnap:
+            def __init__(self, code, close, total_volume, buy_price, buy_volume, sell_price, sell_volume):
+                self.code = code
+                self.close = close
+                self.total_volume = total_volume
+                self.volume = 1
+                self.buy_price = buy_price
+                self.buy_volume = buy_volume
+                self.sell_price = sell_price
+                self.sell_volume = sell_volume
+
+        store = qb.LocalSpreadStore()
+        store.configure_product('TMF', 'TMFL6', 'TMFA7', '202612', '202701', 'TMFL6/A7')
+        # 允許 0.0（平價差）與負數（逆價差）
+        snap_zero = FakeSnap('TMFL6/A7', close=0.0, total_volume=5, buy_price=-2.0, buy_volume=3, sell_price=0.0, sell_volume=4)
+        store.update_spread_snapshot('TMF', snap_zero, 'day', ts=1000)
+        payload = store.pop_payload(now=2000)
+        prod = payload['products']['TMF']
+        self.assertEqual(prod['spread_last'], 0.0)
+        self.assertEqual(prod['spread_vol'], 5)
+        self.assertEqual(prod['spread_bid1'], -2.0)
+        self.assertEqual(prod['spread_bid1_vol'], 3)
+        self.assertEqual(prod['spread_ask1'], 0.0)
+        self.assertEqual(prod['spread_ask1_vol'], 4)
+
+        # 量為 0 時視為無委託/無成交
+        snap_empty = FakeSnap('TMFL6/A7', close=0.0, total_volume=0, buy_price=0.0, buy_volume=0, sell_price=0.0, sell_volume=0)
+        store2 = qb.LocalSpreadStore()
+        store2.configure_product('TMF', 'TMFL6', 'TMFA7', '202612', '202701', 'TMFL6/A7')
+        store2.update_spread_snapshot('TMF', snap_empty, 'night', ts=1000)
+        p2 = store2.pop_payload(now=2000)['products']['TMF']
+        self.assertIsNone(p2['spread_last'])
+        self.assertIsNone(p2['spread_bid1'])
+        self.assertIsNone(p2['spread_ask1'])
+
+    def test_apply_shioaji_spread_tick_and_bidask(self):
+        class FakeSpreadTick:
+            def __init__(self, code, close, total_volume, volume=1, simtrade=0):
+                self.code = code
+                self.close = close
+                self.total_volume = total_volume
+                self.volume = volume
+                self.simtrade = simtrade
+
+        class FakeSpreadBidAsk:
+            def __init__(self, code, bid_p, bid_v, ask_p, ask_v, simtrade=0):
+                self.code = code
+                self.bid_price = bid_p
+                self.bid_volume = bid_v
+                self.ask_price = ask_p
+                self.ask_volume = ask_v
+                self.simtrade = simtrade
+
+        store = qb.LocalSpreadStore()
+        store.configure_product('MXF', 'MXFL6', 'MXFA7', '202612', '202701', 'MXFL6/A7')
+        smap = {'MXFL6/A7': 'MXF'}
+
+        # simtrade=1 應略過
+        self.assertFalse(qb.apply_shioaji_spread_tick(store, FakeSpreadTick('MXFL6/A7', -99, 10, simtrade=1), smap, 'day'))
+        self.assertFalse(qb.apply_shioaji_spread_bidask(store, FakeSpreadBidAsk('MXFL6/A7', [-50], [1], [-40], [1], simtrade=1), smap, 'day'))
+
+        # 正常負價差 tick 與 bidask
+        self.assertTrue(qb.apply_shioaji_spread_tick(store, FakeSpreadTick('MXFL6/A7', -5.0, 20, 2, simtrade=0), smap, 'night'))
+        self.assertTrue(qb.apply_shioaji_spread_bidask(store, FakeSpreadBidAsk('MXFL6/A7', [-8.0, -9.0], [2, 5], [-4.0, -3.0], [7, 10], simtrade=0), smap, 'night'))
+        p = store.pop_payload(now=3000)['products']['MXF']
+        self.assertEqual(p['spread_last'], -5.0)
+        self.assertEqual(p['spread_bid1'], -8.0)
+        self.assertEqual(p['spread_ask1'], -4.0)
+        self.assertEqual(p['spread_ask1_vol'], 7)
+
+    def test_pinned_futures_do_not_pollute_rtdb(self):
+        class FakeFopTick:
+            def __init__(self, code, close, simtrade=0):
+                self.code = code
+                self.close = close
+                self.simtrade = simtrade
+
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=100)
+        store = qb.LocalSpreadStore()
+        store.configure_product('TMF', 'TMFL6', 'TMFA7', '202612', '202701', 'TMFL6/A7')
+        fmap = {'TMFL6': {'symbol': 'TMF', 'cid': 'TMF', 'contract_month': '202612', 'is_near': True, 'to_rtdb': False}}
+        qb.apply_shioaji_fop_tick(buf, FakeFopTick('TMFL6', 37320), fmap, 'day', spread_store=store)
+        self.assertIsNone(buf.pop_patch(force_heartbeat=False, now_ms=200))
+        sp = store.pop_payload(now=200)['products']['TMF']
+        self.assertEqual(sp['near_last'], 37320.0)
+
 
 if __name__ == '__main__':
     unittest.main()

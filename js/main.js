@@ -83,10 +83,15 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 try { _savedLivePref = localStorage.getItem(LIVE_QUOTES_STORAGE_KEY) === '1'; } catch (e) {}
                 const liveQuotesEnabled = ref(_savedLivePref);
                 const liveQuotesData = ref(null);
+                const liveQuotesError = ref(null);
+                const rtdbConnected = ref(false);
+                const liveEmptySnapshot = ref(false);
                 const liveQuoteFlash = ref({});
                 const liveNowTick = ref(Date.now());
                 let _liveQuotesRef = null;
                 let _liveQuotesHandler = null;
+                let _rtdbConnRef = null;
+                let _rtdbConnHandler = null;
                 let _liveSubTimer = null;
                 let _lastSubSignature = '';
                 const _stockBasePrices = new Map();
@@ -227,20 +232,36 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     if (_liveQuotesRef && _liveQuotesHandler) {
                         _liveQuotesRef.off('value', _liveQuotesHandler);
                     }
+                    if (_rtdbConnRef && _rtdbConnHandler) {
+                        _rtdbConnRef.off('value', _rtdbConnHandler);
+                    }
                     _liveQuotesRef = null;
                     _liveQuotesHandler = null;
+                    _rtdbConnRef = null;
+                    _rtdbConnHandler = null;
                     _lastSubSignature = '';
                     liveQuotesData.value = null;
+                    liveQuotesError.value = null;
+                    rtdbConnected.value = false;
+                    liveEmptySnapshot.value = false;
                     restoreBasePrices();
                 };
 
                 const startLiveQuotes = (uid) => {
                     if (!rtdb || !uid) return;
                     stopLiveQuotes();
+                    _rtdbConnRef = rtdb.ref('.info/connected');
+                    _rtdbConnHandler = (snap) => {
+                        rtdbConnected.value = !!snap.val();
+                    };
+                    _rtdbConnRef.on('value', _rtdbConnHandler);
+
                     _liveQuotesRef = rtdb.ref(`liveQuotes/${uid}`);
                     let isFirstSnap = true;
                     _liveQuotesHandler = (snap) => {
                         const val = snap.val();
+                        liveQuotesError.value = null;
+                        liveEmptySnapshot.value = !val;
                         liveQuotesData.value = val;
                         liveNowTick.value = Date.now();
                         applyLiveQuotes({ flash: !isFirstSnap });
@@ -248,6 +269,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     };
                     _liveQuotesRef.on('value', _liveQuotesHandler, (err) => {
                         console.warn('[RTDB] 即時報價監聽失敗', err);
+                        const code = (err && (err.code || err.message)) || '未知錯誤';
+                        liveQuotesError.value = code;
+                        toastErr(`即時報價讀取失敗（${code}），請檢查 RTDB Rules`);
                     });
                     syncLiveSubscriptions(uid);
                 };
@@ -271,14 +295,20 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
 
                 const liveBridgeStatus = computed(() => {
                     if (!liveQuotesEnabled.value) return 'off';
+                    if (liveQuotesError.value) return 'error';
                     if (!liveQuotesData.value) return 'connecting';
                     return classifyBridgeHealth(liveQuotesData.value, liveNowTick.value);
                 });
 
                 const liveStatusTooltip = computed(() => {
                     if (!liveQuotesEnabled.value) return '點擊開啟即時報價串流（永豐 Shioaji 台股／美股複委託／期貨）';
+                    if (liveQuotesError.value) return `即時報價讀取錯誤：${liveQuotesError.value}（請檢查 Firebase RTDB Rules 是否已 Publish）｜點擊關閉`;
                     const d = liveQuotesData.value;
-                    if (!d) return '即時報價已開啟：連線中…（若持續未收到，請確認 Windows 橋接器與 RTDB Rules）';
+                    if (!d) {
+                        if (liveEmptySnapshot.value) return '已連上 Firebase RTDB，但 /liveQuotes 尚無資料（請等待 Windows 橋接器推送心跳）｜點擊關閉';
+                        if (rtdbConnected.value) return '已連上 Firebase RTDB，等待讀取即時報價資料…｜點擊關閉';
+                        return '正在連線 Firebase RTDB…（若持續為藍燈，請開啟 F12 Console 查看錯誤或確認目前網路是否阻擋）｜點擊關閉';
+                    }
                     const status = liveBridgeStatus.value;
                     const labelMap = { live: '即時串流中', idle: '在線待命（目前休市）', offline: '橋接器離線（心跳逾時）' };
                     const sources = d.sources || {};

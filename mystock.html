@@ -24,12 +24,12 @@
          Google Drive 備份與 Picker 這條路徑需要登入才測得到，是唯一沒有實測過的部分。 -->
     <meta http-equiv="Content-Security-Policy" content="
         default-src 'self';
-        script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com https://ssl.gstatic.com https://apis.google.com https://accounts.google.com;
+        script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com https://ssl.gstatic.com https://apis.google.com https://accounts.google.com https://*.asia-southeast1.firebasedatabase.app https://*.firebasedatabase.app;
         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://www.gstatic.com;
         font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com;
         img-src 'self' data: blob: https://flagcdn.com https://www.svgrepo.com https://*.googleusercontent.com https://*.gstatic.com https://*.google.com;
-        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://stock-portfolio-df6dd-default-rtdb.asia-southeast1.firebasedatabase.app https://*.asia-southeast1.firebasedatabase.app wss://*.asia-southeast1.firebasedatabase.app https://www.googleapis.com https://content.googleapis.com https://accounts.google.com https://stock-proxy.chicken7999.workers.dev https://ws.api.cnyes.com wss://ws.api.cnyes.com https://openapi.taifex.com.tw https://mis.taifex.com.tw https://openapi.twse.com.tw https://mis.twse.com.tw https://www.tpex.org.tw https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.exchangerate-api.com;
-        frame-src https://stock-portfolio-df6dd.firebaseapp.com https://accounts.google.com https://apis.google.com https://content.googleapis.com https://docs.google.com https://drive.google.com;
+        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://stock-portfolio-df6dd-default-rtdb.asia-southeast1.firebasedatabase.app https://*.asia-southeast1.firebasedatabase.app wss://*.asia-southeast1.firebasedatabase.app https://*.firebasedatabase.app wss://*.firebasedatabase.app https://www.googleapis.com https://content.googleapis.com https://accounts.google.com https://stock-proxy.chicken7999.workers.dev https://ws.api.cnyes.com wss://ws.api.cnyes.com https://openapi.taifex.com.tw https://mis.taifex.com.tw https://openapi.twse.com.tw https://mis.twse.com.tw https://www.tpex.org.tw https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.exchangerate-api.com;
+        frame-src https://stock-portfolio-df6dd.firebaseapp.com https://accounts.google.com https://apis.google.com https://content.googleapis.com https://docs.google.com https://drive.google.com https://*.asia-southeast1.firebasedatabase.app https://*.firebasedatabase.app;
         worker-src 'self' blob:;
         manifest-src 'self';
         object-src 'none';
@@ -489,6 +489,7 @@
                                 </span>
                                 <span v-else-if="liveBridgeStatus === 'idle'" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
                                 <span v-else-if="liveBridgeStatus === 'connecting'" class="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+                                <span v-else-if="liveBridgeStatus === 'error'" class="inline-block w-2 h-2 rounded-full bg-red-500"></span>
                                 <span v-else-if="liveBridgeStatus === 'offline'" class="inline-block w-2 h-2 rounded-full bg-gray-400"></span>
                                 <i v-else class="fa-solid fa-bolt text-gray-400 text-xs"></i>
                                 <span class="whitespace-nowrap">即時</span>

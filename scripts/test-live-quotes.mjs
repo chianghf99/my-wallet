@@ -95,22 +95,29 @@ check('美股點號代號（BRK.B）正規盤讀取',
     { currentPrice: 465.2, previousClose: 463.0, ts: 1700000000300 }
 );
 
-check('美股盤後/盤前/夜盤：只更新 extendedPrice，絕不動 currentPrice',
+check('美股盤後/盤前/夜盤：雙軌同時對齊正規盤收盤與盤外價',
     resolveLiveStockUpdate(
-        { symbol: 'NVDA', currency: 'USD', marketType: 'us', currentPrice: 142.5 },
+        { symbol: 'NVDA', currency: 'USD', marketType: 'us', currentPrice: 140.0 },
         liveData,
         { code: 'after', isExtended: true, isTrading: true }
     ),
-    { extendedPrice: 143.8, extendedBasePrice: 142.5, extendedUpdatedAt: 1700000000200, ts: 1700000000200 }
+    {
+        currentPrice: 142.5,
+        previousClose: 140.0,
+        extendedPrice: 143.8,
+        extendedBasePrice: 142.5,
+        extendedUpdatedAt: 1700000000200,
+        ts: 1700000000200
+    }
 );
 
-check('美股休市時段：忽略 RTDB 舊資料，不覆蓋官方收盤',
+check('美股休市時段：對齊正規盤最新官方收盤，但不帶入盤外價',
     resolveLiveStockUpdate(
-        { symbol: 'NVDA', currency: 'USD', marketType: 'us', currentPrice: 142.5 },
+        { symbol: 'NVDA', currency: 'USD', marketType: 'us', currentPrice: 140.0 },
         liveData,
         { code: 'weekend', isExtended: false, isTrading: false }
     ),
-    null
+    { currentPrice: 142.5, previousClose: 140.0, ts: 1700000000200 }
 );
 
 // --- 期貨近月與特定月份解析 ---

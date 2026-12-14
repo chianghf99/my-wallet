@@ -163,12 +163,16 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         if (upd.previousClose !== undefined) {
                             stock.previousClose = upd.previousClose;
                         }
-                        if (upd.extendedPrice !== undefined && upd.extendedPrice !== stock.extendedPrice) {
+                        if (upd.extendedPrice !== undefined) {
                             const prevExt = stock.extendedPrice;
-                            stock.extendedPrice = upd.extendedPrice;
-                            stock.extendedBasePrice = upd.extendedBasePrice;
-                            stock.extendedUpdatedAt = upd.extendedUpdatedAt;
-                            if (flash && prevExt > 0) triggerQuoteFlash(stock.id, prevExt, upd.extendedPrice);
+                            if (upd.extendedPrice !== stock.extendedPrice || upd.extendedBasePrice !== stock.extendedBasePrice) {
+                                stock.extendedPrice = upd.extendedPrice;
+                                stock.extendedBasePrice = upd.extendedBasePrice;
+                                stock.extendedUpdatedAt = upd.extendedUpdatedAt;
+                                if (flash && prevExt > 0 && prevExt !== upd.extendedPrice) {
+                                    triggerQuoteFlash(stock.id, prevExt, upd.extendedPrice);
+                                }
+                            }
                         }
                     }
 

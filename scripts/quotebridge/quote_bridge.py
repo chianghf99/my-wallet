@@ -811,6 +811,7 @@ class QuoteBridge:
         self._us_prev_close = {}
         self._shioaji_us_live = False
         self._shioaji_fut_live = False
+        self._last_shioaji_us_tick_at = 0.0
 
     def get_subs(self):
         with self._subs_lock:
@@ -1001,20 +1002,32 @@ class QuoteBridge:
 
                     @api.on_tick_stk_v1()
                     def on_tw_tick(*args):
-                        apply_shioaji_tw_tick(self.buf, extract_tick_arg(*args), self._tw_prev_close)
+                        try:
+                            apply_shioaji_tw_tick(self.buf, extract_tick_arg(*args), self._tw_prev_close)
+                        except Exception as e:
+                            log(f"on_tw_tick 處理異常：{e}", 'WARN')
 
                     @api.on_tick_stk_us_v1()
                     def on_us_tick(*args):
-                        apply_shioaji_us_tick(self.buf, extract_tick_arg(*args), self._us_prev_close)
+                        try:
+                            tick = extract_tick_arg(*args)
+                            apply_shioaji_us_tick(self.buf, tick, self._us_prev_close)
+                            if tick is not None:
+                                self._last_shioaji_us_tick_at = time.time()
+                        except Exception as e:
+                            log(f"on_us_tick 處理異常：{e}", 'WARN')
 
                     @api.on_tick_fop_v1()
                     def on_fop_tick(*args):
-                        tick = extract_tick_arg(*args)
-                        if not apply_shioaji_spread_tick(self.spread_store, tick, spread_code_map, cur_fut_session[0]):
-                            apply_shioaji_fop_tick(
-                                self.buf, tick, fut_code_map, cur_fut_session[0],
-                                spread_store=self.spread_store,
-                            )
+                        try:
+                            tick = extract_tick_arg(*args)
+                            if not apply_shioaji_spread_tick(self.spread_store, tick, spread_code_map, cur_fut_session[0]):
+                                apply_shioaji_fop_tick(
+                                    self.buf, tick, fut_code_map, cur_fut_session[0],
+                                    spread_store=self.spread_store,
+                                )
+                        except Exception as e:
+                            log(f"on_fop_tick 處理異常：{e}", 'WARN')
 
                     @api.on_bidask_fop_v1()
                     def on_fop_bidask(*args):
@@ -1189,13 +1202,17 @@ class QuoteBridge:
 
     def _us_extended_yahoo_loop(self):
         while not self.stop_event.is_set():
-            if self._shioaji_us_live:
+            mode = get_us_session_mode()
+            # 盤外（特別是 23H 夜盤）若 Shioaji 超過 60 秒無美股 tick，由 Yahoo 自動補位 fulldayPrice
+            shioaji_fresh = self._shioaji_us_live and (
+                mode == 'regular' or (time.time() - self._last_shioaji_us_tick_at) <= 60
+            )
+            if shioaji_fresh and not self.force_live:
                 self.stop_event.wait(15)
                 continue
-            mode = get_us_session_mode()
             us_syms = self.get_subs()['us']
             if not us_syms or (not self.force_live and mode == 'closed'):
-                if mode == 'closed' and not self.force_live:
+                if mode == 'closed' and not self.force_live and not self._shioaji_us_live:
                     self.buf.set_source_status('us', 'idle')
                 self.stop_event.wait(20)
                 continue
@@ -1204,7 +1221,10 @@ class QuoteBridge:
                 self.buf.set_source_status('us', 'live')
 
             for sym in us_syms:
-                if self.stop_event.is_set() or self._shioaji_us_live:
+                shioaji_fresh_now = self._shioaji_us_live and (
+                    mode == 'regular' or (time.time() - self._last_shioaji_us_tick_at) <= 60
+                )
+                if self.stop_event.is_set() or (shioaji_fresh_now and not self.force_live):
                     break
                 try:
                     url = f"https://query2.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?interval=1d&range=1d"

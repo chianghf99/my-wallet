@@ -98,18 +98,30 @@ export const resolveLiveStockUpdate = (stock, liveData, usSession) => {
     }
 
     if (usSession && usSession.isExtended) {
-        if (!Number.isFinite(ext) || ext <= 0) return null;
-        const basePrice = Number(stock.currentPrice);
-        return {
-            extendedPrice: ext,
-            extendedBasePrice: Number.isFinite(basePrice) && basePrice > 0 ? basePrice : null,
-            extendedUpdatedAt: ts || Date.now(),
-            ts
-        };
+        const hasP = Number.isFinite(p) && p > 0;
+        const hasExt = Number.isFinite(ext) && ext > 0;
+        if (!hasP && !hasExt) return null;
+        const out = {};
+        if (hasP) {
+            out.currentPrice = p;
+            if (Number.isFinite(pc) && pc > 0) out.previousClose = pc;
+        }
+        if (hasExt) {
+            const basePrice = hasP ? p : Number(stock.currentPrice);
+            out.extendedPrice = ext;
+            out.extendedBasePrice = Number.isFinite(basePrice) && basePrice > 0 ? basePrice : null;
+            out.extendedUpdatedAt = ts || Date.now();
+        }
+        out.ts = ts;
+        return out;
     }
 
-    // 休市時段不動 currentPrice，避免舊 RTDB 蓋過使用者剛手動刷新的官方收盤價
-    return null;
+    // 休市時段：若 RTDB 有正規盤收盤價 p，更新主價與昨收對齊最新收盤，但不寫入盤外價
+    if (!Number.isFinite(p) || p <= 0) return null;
+    const out = { currentPrice: p };
+    if (Number.isFinite(pc) && pc > 0) out.previousClose = pc;
+    out.ts = ts;
+    return out;
 };
 
 /**

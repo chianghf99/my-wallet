@@ -2177,6 +2177,9 @@
                                     <span v-if="showPrivacy">{{ futuresTotalUnrealizedPnL >= 0 ? '+' : '' }}{{ formatCurrency(futuresTotalUnrealizedPnL, 'TWD') }}</span>
                                     <span v-else>****</span>
                                 </div>
+                                <div v-if="showPrivacy && futuresDailyChange.hasData" class="text-[10px] mt-0.5 font-medium" :class="getPnlClass(futuresDailyChange.diff)">
+                                    今日 {{ futuresDailyChange.diff >= 0 ? '+' : '' }}{{ formatCurrency(futuresDailyChange.diff, 'TWD') }}
+                                </div>
                             </div>
                             <div class="bg-amber-50/50 dark:bg-amber-900/10 p-3 rounded-lg text-center border border-amber-100/50 dark:border-amber-900/30">
                                 <div class="text-xs text-amber-600 dark:text-amber-400 mb-0.5">權益數 (換算台幣)</div>
@@ -2434,7 +2437,10 @@
                                         <td class="px-4 py-3 text-right">{{ pos.contracts }} 口</td>
                                         <td class="px-4 py-3 text-right">{{ formatNumber(pos.entryPrice) }}</td>
                                         <td class="px-4 py-3 text-right font-medium text-blue-600 dark:text-blue-400">
-                                            <span class="inline-block px-1 -mx-1" :class="liveQuoteFlash['fut_' + pos.id]">{{ formatNumber(pos.currentPrice) }}</span>
+                                            <div class="inline-block px-1 -mx-1" :class="liveQuoteFlash['fut_' + pos.id]">{{ formatNumber(pos.currentPrice) }}</div>
+                                            <div v-if="pos.previousClose > 0" class="text-[11px] font-normal" :class="getPnlClass(pos.currentPrice - pos.previousClose)">
+                                                {{ formatChange(pos.currentPrice - pos.previousClose, pos.previousClose) }}
+                                            </div>
                                         </td>
                                         <td class="px-4 py-3 text-right font-medium text-purple-600 dark:text-purple-300">
                                             <span v-if="showPrivacy">{{ formatCurrency(pos.marginUsed, pos.currency) }}</span>
@@ -2523,6 +2529,9 @@
                                     <div>
                                         <span class="text-gray-400 text-[10px] block">建倉 → 現價</span>
                                         <span class="font-mono text-gray-700 dark:text-gray-200">{{ formatNumber(pos.entryPrice) }} → <strong class="text-blue-600 dark:text-blue-400 inline-block px-1 -mx-1" :class="liveQuoteFlash['fut_' + pos.id]">{{ formatNumber(pos.currentPrice) }}</strong></span>
+                                        <div v-if="pos.previousClose > 0" class="text-[11px] mt-0.5" :class="getPnlClass(pos.currentPrice - pos.previousClose)">
+                                            今日 {{ formatChange(pos.currentPrice - pos.previousClose, pos.previousClose) }}
+                                        </div>
                                     </div>
                                     <div class="text-right">
                                         <span class="text-gray-400 text-[10px] block">原始保證金 / 曝險額</span>

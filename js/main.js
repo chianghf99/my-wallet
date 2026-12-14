@@ -140,7 +140,10 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     const keep = new Set();
                     for (const p of list) {
                         keep.add(p.id);
-                        _futuresBasePrices.set(p.id, { currentPrice: p.currentPrice });
+                        _futuresBasePrices.set(p.id, {
+                            currentPrice: p.currentPrice,
+                            previousClose: p.previousClose ?? null
+                        });
                     }
                     for (const k of _futuresBasePrices.keys()) {
                         if (!keep.has(k)) _futuresBasePrices.delete(k);
@@ -184,6 +187,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             pos.currentPrice = upd.currentPrice;
                             if (flash) triggerQuoteFlash('fut_' + pos.id, prev, upd.currentPrice);
                         }
+                        if (upd.previousClose !== undefined) {
+                            pos.previousClose = upd.previousClose;
+                        }
                     }
                 };
 
@@ -201,6 +207,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const base = _futuresBasePrices.get(pos.id);
                         if (!base) continue;
                         pos.currentPrice = base.currentPrice;
+                        pos.previousClose = base.previousClose;
                     }
                     liveQuoteFlash.value = {};
                 };
@@ -626,6 +633,22 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 const mutualFundTotalPnL = computed(() => mutualFundTotalValue.value - mutualFundTotalCost.value);
                 // --- 期貨相關計算屬性 ---
                 const futuresTotalUnrealizedPnL = computed(() => portfolio.value.futuresUnrealizedPnl);
+                const futuresDailyChange = computed(() => {
+                    let diff = 0;
+                    let hasData = false;
+                    for (const pos of futuresPositions.value) {
+                        const cur = Number(pos.currentPrice);
+                        const prev = Number(pos.previousClose);
+                        const lots = Number(pos.contracts);
+                        const mult = Number(pos.multiplier);
+                        if (!(cur > 0) || !(prev > 0) || !(lots > 0) || !(mult > 0)) continue;
+                        const sign = pos.direction === 'short' ? -1 : 1;
+                        const rate = pos.currency === 'USD' ? exchangeRate.value : 1;
+                        diff += (cur - prev) * sign * lots * mult * rate;
+                        hasData = true;
+                    }
+                    return { diff, hasData };
+                });
                 const futuresTotalMarginCashTwd = computed(() => calcFuturesMarginCash(futuresMargin.value, exchangeRate.value));
                 const futuresEquity = computed(() => portfolio.value.futuresEquity);
                 const futuresTotalMarginUsed = computed(() => calcFuturesMarginUsed(futuresPositions.value, exchangeRate.value));
@@ -1290,8 +1313,13 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                               const q = quotes.get(`${sym}|${pos.expiry || ''}`);
                               if (!q || !(q.price > 0)) return;
                               pos.currentPrice = Number(q.price);
+                              const payload = { currentPrice: Number(q.price), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+                              if (Number(q.prevClose) > 0) {
+                                  pos.previousClose = Number(q.prevClose);
+                                  payload.previousClose = Number(q.prevClose);
+                              }
                               const ref = db.collection('users').doc(user.value.uid).collection('futures_positions').doc(pos.id);
-                              batch.update(ref, { currentPrice: Number(q.price), updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+                              batch.update(ref, payload);
                               updatedCount++;
                               const tag = `${sym} ${q.price}${q.stale ? '(收盤價)' : q.approx ? '(近似)' : ''}`;
                               if (!shown.includes(tag)) shown.push(tag);
@@ -4574,7 +4602,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     monthlyProfitData, monthlyProfitRange, drawMonthlyChart,
 
                     futuresMargin, futuresPositions, showFuturesModal, futuresForm, showFuturesMarginModal, futuresMarginForm, futuresLoading, futuresTransactions,
-                    futuresTotalUnrealizedPnL, futuresEquity, futuresTotalMarginUsed, futuresTotalExposure, futuresRiskRatio, futuresRiskMetrics, futuresLeverageRatio,
+                    futuresTotalUnrealizedPnL, futuresDailyChange, futuresEquity, futuresTotalMarginUsed, futuresTotalExposure, futuresRiskRatio, futuresRiskMetrics, futuresLeverageRatio,
                     openFuturesModal, saveFuturesPosition, deleteFuturesPosition, closeFuturesPosition, rollFuturesPosition, applyRollSpread, onRollClosePriceInput, showFuturesActionModal, futuresActionForm, submitFuturesAction, openFuturesMarginModal, adjustFuturesMargin, autoFetchTaiexIndexPrice, fetchFuturesPricesDirect, onFuturesSymbolChange, onFuturesContractsChange, deleteFuturesTransaction, futuresHistoryTab, getFuturesDisplayName, futuresTotalMarginCashTwd,
                     futuresHistoryRange, futuresHistoryStart, futuresHistoryEnd, futuresHistoryBounds, futuresHistoryFiltered, futuresCloseRecords, futuresRolloverRecords, futuresRealizedSummary,
                     editingFuturesFeeId, editingFuturesFeeValue, startEditFuturesFee, cancelEditFuturesFee, saveFuturesFee,

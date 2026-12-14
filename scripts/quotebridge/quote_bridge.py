@@ -220,14 +220,22 @@ def parse_taifex_mis_list(items, ref_year=None):
             continue
         cm = parsed['contract_month']
         stamp = _taifex_effective_stamp(item, parsed['session'])
+        raw_ref = item.get('CRefPrice')
+        try:
+            ref_p = float(raw_ref) if raw_ref not in (None, '', '-') else 0.0
+        except (TypeError, ValueError):
+            ref_p = 0.0
         prev = by_month.get(cm)
         if not prev or stamp >= prev['stamp']:
-            by_month[cm] = {
+            row = {
                 'p': price,
                 'contractMonth': cm,
                 'session': parsed['session'],
                 'stamp': stamp,
             }
+            if ref_p > 0:
+                row['pc'] = ref_p
+            by_month[cm] = row
     if not by_month:
         return None, {}
     near_cm = sorted(by_month.keys())[0]
@@ -525,7 +533,7 @@ def apply_shioaji_spread_bidask(store, bidask, spread_code_map, session_name=Non
     return True
 
 
-def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None, spread_store=None):
+def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None, spread_store=None, prev_close_map=None):
     if tick is None or getattr(tick, 'simtrade', 0):
         return
     code = getattr(tick, 'code', None)
@@ -533,12 +541,21 @@ def apply_shioaji_fop_tick(buf, tick, fut_code_map, session_name=None, spread_st
     close = float(getattr(tick, 'close', 0) or 0)
     if not meta or close <= 0:
         return
+    pc = (prev_close_map or {}).get(code)
+    if not (pc and pc > 0):
+        chg = getattr(tick, 'price_chg', None)
+        if isinstance(chg, (int, float)) and not isinstance(chg, bool):
+            derived = round(close - float(chg), 4)
+            if derived > 0:
+                pc = derived
+                if prev_close_map is not None:
+                    prev_close_map[code] = pc
     if meta.get('to_rtdb', True):
         sym = meta['symbol']
         cm = meta['contract_month']
-        buf.update_futures(f"{sym}_{cm}", close, cm, session_name)
+        buf.update_futures(f"{sym}_{cm}", close, cm, session_name, pc=pc)
         if meta.get('is_near'):
-            buf.update_futures(sym, close, cm, session_name)
+            buf.update_futures(sym, close, cm, session_name, pc=pc)
     if spread_store is not None and meta.get('cid') in SPREAD_CIDS:
         spread_store.update_leg(meta['cid'], bool(meta.get('is_near')), close, session_name, source='shioaji')
 
@@ -586,12 +603,14 @@ def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, s
     elif kind == 'fut':
         meta = (fut_code_map or {}).get(code)
         if meta and last_p > 0:
+            if ref_p > 0 and prev_close_map is not None:
+                prev_close_map[code] = ref_p
             if meta.get('to_rtdb', True):
                 sym = meta['symbol']
                 cm = meta['contract_month']
-                buf.update_futures(f"{sym}_{cm}", last_p, cm, session_name)
+                buf.update_futures(f"{sym}_{cm}", last_p, cm, session_name, pc=ref_p or None)
                 if meta.get('is_near'):
-                    buf.update_futures(sym, last_p, cm, session_name)
+                    buf.update_futures(sym, last_p, cm, session_name, pc=ref_p or None)
             return meta
     return None
 
@@ -650,15 +669,24 @@ class QuoteBuffer:
             self._last_values[f"us/{key}"] = entry
             self._dirty[f"us/{key}"] = entry
 
-    def update_futures(self, key, p, contract_month=None, session=None, ts=None):
+    def update_futures(self, key, p, contract_month=None, session=None, ts=None, pc=None):
         if not key or not (p > 0):
             return
-        entry = {'p': round(float(p), 4), 'ts': int(ts or time.time() * 1000)}
-        if contract_month:
-            entry['contractMonth'] = contract_month
-        if session:
-            entry['session'] = session
-        self._stage(f"futures/{key}", entry, cmp_keys=('p', 'contractMonth', 'session'))
+        with self._lock:
+            prev = dict(self._last_values.get(f"futures/{key}") or {})
+            entry = dict(prev)
+            entry['p'] = round(float(p), 4)
+            if pc and pc > 0:
+                entry['pc'] = round(float(pc), 4)
+            if contract_month:
+                entry['contractMonth'] = contract_month
+            if session:
+                entry['session'] = session
+            if prev and all(prev.get(k) == entry.get(k) for k in ('p', 'pc', 'contractMonth', 'session')):
+                return
+            entry['ts'] = int(ts or time.time() * 1000)
+            self._last_values[f"futures/{key}"] = entry
+            self._dirty[f"futures/{key}"] = entry
 
     def _stage(self, path, entry, cmp_keys):
         with self._lock:
@@ -809,6 +837,7 @@ class QuoteBridge:
         self._subs = {'tw': [], 'us': [], 'futures': []}
         self._tw_prev_close = {}
         self._us_prev_close = {}
+        self._fut_prev_close = {}
         self._shioaji_us_live = False
         self._shioaji_fut_live = False
         self._last_shioaji_us_tick_at = 0.0
@@ -915,7 +944,9 @@ class QuoteBridge:
                     new_contracts.append(contract)
 
             if new_contracts:
-                prev_map = self._us_prev_close if kind == 'us' else self._tw_prev_close
+                prev_map = self._us_prev_close if kind == 'us' else (
+                    self._fut_prev_close if kind == 'fut' else self._tw_prev_close
+                )
                 if kind == 'tw':
                     for c in new_contracts:
                         try:
@@ -1025,6 +1056,7 @@ class QuoteBridge:
                                 apply_shioaji_fop_tick(
                                     self.buf, tick, fut_code_map, cur_fut_session[0],
                                     spread_store=self.spread_store,
+                                    prev_close_map=self._fut_prev_close,
                                 )
                         except Exception as e:
                             log(f"on_fop_tick 處理異常：{e}", 'WARN')
@@ -1080,6 +1112,9 @@ class QuoteBridge:
                             )
                         to_rtdb = sym in fut_subs_rtdb
                         for idx, c in enumerate(picked):
+                            ref_val = float(getattr(c, 'reference', 0) or 0)
+                            if ref_val > 0:
+                                self._fut_prev_close[c.code] = ref_val
                             wanted_fut[c.code] = c
                             new_fut_meta[c.code] = {
                                 'symbol': sym,
@@ -1293,9 +1328,9 @@ class QuoteBridge:
                     if near:
                         if sym in rtdb_fut_syms:
                             any_ok = True
-                            self.buf.update_futures(sym, near['p'], near['contractMonth'], near['session'])
+                            self.buf.update_futures(sym, near['p'], near['contractMonth'], near['session'], pc=near.get('pc'))
                             for cm, entry in by_month.items():
-                                self.buf.update_futures(f"{sym}_{cm}", entry['p'], cm, entry['session'])
+                                self.buf.update_futures(f"{sym}_{cm}", entry['p'], cm, entry['session'], pc=entry.get('pc'))
                         if cid in SPREAD_CIDS:
                             months = sorted(by_month.keys())
                             if months:

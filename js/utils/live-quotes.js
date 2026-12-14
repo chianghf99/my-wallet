@@ -143,11 +143,14 @@ export const resolveLiveFuturesUpdate = (pos, liveData) => {
 
     const p = Number(entry.p);
     if (!Number.isFinite(p) || p <= 0) return null;
-    return {
+    const pc = Number(entry.pc);
+    const out = {
         currentPrice: p,
         session: entry.session || null,
         ts: Number(entry.ts) || 0
     };
+    if (Number.isFinite(pc) && pc > 0) out.previousClose = pc;
+    return out;
 };
 
 /**

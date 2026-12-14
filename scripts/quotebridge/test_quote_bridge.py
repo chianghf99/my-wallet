@@ -344,6 +344,51 @@ class QuoteBridgePureTests(unittest.TestCase):
         p4 = buf.pop_patch(now_ms=400)
         self.assertEqual(p4['tw/2317']['pc'], 260.0)
 
+    def test_futures_previous_close_from_mis_shioaji_and_buffer_preserve(self):
+        class FakeFopSnap:
+            def __init__(self, code, close, change_price):
+                self.code = code
+                self.close = close
+                self.change_price = change_price
+
+        class FakeFopTick:
+            def __init__(self, code, close, price_chg=None, simtrade=0):
+                self.code = code
+                self.close = close
+                self.price_chg = price_chg
+                self.simtrade = simtrade
+
+        # 1) MIS CRefPrice
+        items = [
+            {'SymbolID': 'MXFL6-F', 'CLastPrice': '37300.0', 'CRefPrice': '36520.0', 'CDate': '20261214', 'CTime': '091500'},
+        ]
+        near, by_month = qb.parse_taifex_mis_list(items, ref_year=2026)
+        self.assertEqual(near['pc'], 36520.0)
+        self.assertEqual(by_month['202612']['pc'], 36520.0)
+
+        # 2) Shioaji Snapshot & TickFOPv1 change_price/price_chg 推算並保留既有 pc
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=10)
+        fmap = {'MXFL6': {'symbol': 'MTX', 'cid': 'MXF', 'contract_month': '202612', 'is_near': True, 'to_rtdb': True}}
+        fut_prev = {}
+        qb.apply_shioaji_snapshot(buf, FakeFopSnap('MXFL6', 37300, 780), 'fut', fut_prev, fut_code_map=fmap, session_name='day')
+        p1 = buf.pop_patch(now_ms=100)
+        self.assertEqual(fut_prev['MXFL6'], 36520.0)
+        self.assertEqual(p1['futures/MTX']['pc'], 36520.0)
+        self.assertEqual(p1['futures/MTX_202612']['pc'], 36520.0)
+
+        # 後續 Tick 沒帶 price_chg 時仍保留既有 pc
+        qb.apply_shioaji_fop_tick(buf, FakeFopTick('MXFL6', 37325, price_chg=None), fmap, 'day', prev_close_map=fut_prev)
+        p2 = buf.pop_patch(now_ms=200)
+        self.assertEqual(p2['futures/MTX']['p'], 37325.0)
+        self.assertEqual(p2['futures/MTX']['pc'], 36520.0)
+
+        # 若從未有快照，TickFOPv1 可直接從 price_chg 補算 pc
+        fut_prev2 = {}
+        qb.apply_shioaji_fop_tick(buf, FakeFopTick('MXFL6', 37280, price_chg=-40), fmap, 'night', prev_close_map=fut_prev2)
+        p3 = buf.pop_patch(now_ms=300)
+        self.assertEqual(p3['futures/MTX']['pc'], 37320.0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -66,7 +66,7 @@ const liveData = {
         BRK_DOT_B: { p: 465.2, pc: 463.0, ts: 1700000000300 }
     },
     futures: {
-        TX: { p: 23150, contractMonth: '202612', session: 'day', ts: 1700000000400 },
+        TX: { p: 23150, pc: 23000, contractMonth: '202612', session: 'day', ts: 1700000000400 },
         TX_202701: { p: 23220, contractMonth: '202701', session: 'day', ts: 1700000000450 }
     }
 };
@@ -121,9 +121,9 @@ check('美股休市時段：對齊正規盤最新官方收盤，但不帶入盤�
 );
 
 // --- 期貨近月與特定月份解析 ---
-check('期貨近月契約更新',
+check('期貨近月契約更新（含 previousClose）',
     resolveLiveFuturesUpdate({ symbol: 'TX', expiry: '2026-12-16' }, liveData),
-    { currentPrice: 23150, session: 'day', ts: 1700000000400 }
+    { currentPrice: 23150, session: 'day', ts: 1700000000400, previousClose: 23000 }
 );
 check('期貨指定遠月契約（2027-01）優先取對應月份',
     resolveLiveFuturesUpdate({ symbol: 'TX', expiry: '2027-01-20' }, liveData),

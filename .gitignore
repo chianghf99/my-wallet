@@ -42,3 +42,7 @@ GEMINI.md
 
 # 帳單機器人的 .app 是建置產物（含編譯出來的執行檔與簽章），用 build-app.sh 重建
 scripts/billbot/*.app/
+
+# Python 快取產物（Windows / macOS 通用）
+__pycache__/
+*.py[cod]

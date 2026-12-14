@@ -54,8 +54,10 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import hashlib
 import html
@@ -67,12 +69,21 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 PARSE_MODULE = REPO / 'js' / 'utils' / 'bill-parse.js'
-PARSE_BRIDGE = Path(__file__).resolve().parent / 'parse_bridge.js'
+PARSE_BRIDGE = Path(__file__).resolve().parent / 'parse_bridge.js'          # macOS：jsc 用
+PARSE_BRIDGE_NODE = Path(__file__).resolve().parent / 'parse_bridge_node.mjs'  # Windows：Node 用
 JSC = '/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc'
 
 CONFIG_PATH = Path.home() / '.config' / 'mywallet' / 'billbot.json'
 LEDGER_PATH = Path.home() / '.local' / 'state' / 'mywallet' / 'billbot-ledger.json'
-LOG_PATH = Path.home() / 'Library' / 'Logs' / 'mywallet-billbot.log'
+if sys.platform == 'win32':
+    # Windows 用 %LOCALAPPDATA%（不放在 ~ 底下，免得出現莫名的 Library 資料夾）
+    LOG_PATH = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local')) \
+        / 'mywallet' / 'mywallet-billbot.log'
+    LOG_HINT = r'%LOCALAPPDATA%\mywallet\mywallet-billbot.log'
+else:
+    LOG_PATH = Path.home() / 'Library' / 'Logs' / 'mywallet-billbot.log'
+    LOG_HINT = '~/Library/Logs/mywallet-billbot.log'
+# 推播訊息用的路徑提示：只給相對的寫法，不印出使用者名稱或完整家目錄
 
 KEYCHAIN_PDF_SERVICE = 'mywallet-bill-pdf'
 KEYCHAIN_BOT_SERVICE = 'mywallet-billbot-firebase'
@@ -150,7 +161,31 @@ def load_config():
 
 
 def keychain_get(service, account):
-    """從 Keychain 讀一組密碼。讀不到回 None（不是致命錯誤：有些銀行的 PDF 沒加密）。"""
+    """從系統密碼庫讀一組密碼。讀不到回 None（不是致命錯誤：有些銀行的 PDF 沒加密）。
+
+    macOS 用 Keychain（security 指令），Windows 用認證管理員（keyring 套件）。
+    所有呼叫處都經過這裡，不要在外面自己判斷平台。
+    """
+    if sys.platform == 'win32':
+        return _windows_vault_get(service, account)
+    return _macos_keychain_get(service, account)
+
+
+def _windows_vault_get(service, account):
+    # keyring 延後載入：CI（ubuntu）跑 test_bill_bot.py 時不需要它
+    try:
+        import keyring
+    except ImportError:
+        log("缺少 keyring 套件，請執行 pip install keyring", 'ERROR')
+        return None
+    try:
+        return keyring.get_password(service, account)
+    except Exception as e:
+        log(f"讀取認證管理員失敗（{service}）：{type(e).__name__}", 'WARN')
+        return None
+
+
+def _macos_keychain_get(service, account):
     try:
         r = subprocess.run(
             ['security', 'find-generic-password', '-s', service, '-a', account, '-w'],
@@ -185,7 +220,12 @@ def bank_code_for(filename):
 
 def tg_creds():
     token = keychain_get(KEYCHAIN_TG_SERVICE, 'bot_token')
-    chat_id = keychain_get(KEYCHAIN_TG_SERVICE, 'chat_id')
+    # 優先使用帳單專屬頻道（bill_chat_id），未設定時沿用原本的個人 chat_id，
+    # 避免與其他共用 mywallet-telegram/chat_id 的通知混在同一視窗。
+    chat_id = (
+        keychain_get(KEYCHAIN_TG_SERVICE, 'bill_chat_id')
+        or keychain_get(KEYCHAIN_TG_SERVICE, 'chat_id')
+    )
     return (token, chat_id) if token and chat_id else (None, None)
 
 
@@ -286,17 +326,35 @@ def extract_text(pdf_path, passwords, max_pages=3):
     return None, None
 
 
-# --- 用 jsc 跑網頁那一份解析規則 ----------------------------------------
+# --- 跑網頁那一份解析規則（macOS 用 jsc，Windows 用 Node）-----------------
+
+def rules_command(input_path):
+    """組出執行解析規則的命令。兩條路徑輸出合約相同：最後一行是 JSON。
+
+    macOS 那條 jsc 路徑不動（它是回退路徑，見交班書 4.3）。
+    """
+    if sys.platform == 'win32':
+        node = shutil.which('node')
+        if not node:
+            raise OSError('找不到 node（Node.js 未安裝，或不在 PATH 裡）')
+        return [node, str(PARSE_BRIDGE_NODE), str(input_path)]
+    return [JSC, str(PARSE_MODULE), str(input_path), str(PARSE_BRIDGE)]
+
 
 def run_bank_rules(filename, text):
-    tmp = Path(os.environ.get('TMPDIR', '/tmp')) / f'billbot-input-{os.getpid()}.js'
+    # 用 tempfile 找暫存目錄：Windows 沒有 TMPDIR，寫死 /tmp 會寫不進去，
+    # 而那個失敗會被下面的 except 吃掉、每筆帳單都靜靜跳過（交班書 4.1）。
+    tmp = Path(tempfile.gettempdir()) / f'billbot-input-{os.getpid()}.js'
     try:
         tmp.write_text(
             'globalThis.__INPUT = ' +
             json.dumps({'filename': filename, 'text': text}, ensure_ascii=True) + ';\n',
             encoding='utf-8')
-        r = subprocess.run([JSC, str(PARSE_MODULE), str(tmp), str(PARSE_BRIDGE)],
-                           capture_output=True, text=True, timeout=60)
+        # 明確指定 utf-8：Windows 繁中預設是 cp950，會把中文輸出解成亂碼並寫進雲端，
+        # 造成重複帳單判斷失效（交班書 4.2，這是整件事最危險的一處）。
+        r = subprocess.run(rules_command(tmp),
+                           capture_output=True, text=True, encoding='utf-8',
+                           timeout=60)
         if r.returncode != 0:
             log(f"jsc 執行失敗：{r.stderr.strip()[:300]}", 'ERROR')
             return None
@@ -491,20 +549,40 @@ def cleanup_action(cfg):
     """處理完的 PDF 要怎麼辦：keep（留著）／move（搬到子夾）／trash（丟垃圾桶）。"""
     act = str(cfg.get('processed_action', '') or '').lower()
     if act in ('keep', 'move', 'trash'):
+        if act == 'trash' and sys.platform == 'win32' and not _send2trash_available():
+            # Windows 上 ~/.Trash 只是一般資料夾，不是資源回收筒。沒有 send2trash 就寧可留著，
+            # 也不要偷偷刪或丟進假的垃圾桶。
+            log("processed_action=trash 需要 send2trash 套件（pip install send2trash），"
+                "目前找不到，本次改為 keep", 'WARN')
+            return 'keep'
         return act
     return 'move' if cfg.get('move_processed') else 'keep'   # 舊設定檔的相容
 
 
+def _send2trash_available():
+    try:
+        import send2trash  # noqa: F401  延後載入：CI（ubuntu）不需要它
+        return True
+    except ImportError:
+        return False
+
+
 def move_to_trash(path):
-    """把檔案搬進 ~/.Trash。
+    """把檔案丟進垃圾桶。Windows 用資源回收筒（send2trash），macOS 搬進 ~/.Trash。
 
-    不用 AppleScript 叫 Finder 刪：背景執行的程式要控制 Finder 需要「自動化」權限，
-    而背景程式無法跳出詢問框，只會無聲失敗。直接搬進 ~/.Trash 不需要任何額外權限，
-    檔案一樣在垃圾桶裡、一樣救得回來（只是沒有「放回原處」的來源資訊）。
+    Windows：send2trash 會把檔案放進資源回收筒，可以從那裡還原。
+    注意這個資料夾是 OneDrive 同步的，檔案離開資料夾等於雲端也刪除，
+    OneDrive 自己的回收筒會再留一份一段時間。
 
+    macOS：不用 AppleScript 叫 Finder 刪 —— 背景程式要控制 Finder 需要「自動化」權限，
+    而背景程式無法跳出詢問框，只會無聲失敗。直接搬進 ~/.Trash 不需要任何額外權限。
     這個資料夾是 OneDrive 同步的，所以檔案離開資料夾等於在雲端也刪除 ——
     OneDrive 自己的資源回收筒會再留一份一段時間。
     """
+    if sys.platform == 'win32':
+        from send2trash import send2trash
+        send2trash(str(path))
+        return None
     trash = Path.home() / '.Trash'
     trash.mkdir(exist_ok=True)
     dest = trash / path.name
@@ -705,7 +783,7 @@ def main():
                f"{len(failed)} 個檔案處理失敗，沒有新增任何帳單：\n"
                + '\n'.join(f"• {esc(n)}：{esc(why)}" for n, why in failed)
                + '\n\n多半是 PDF 密碼變了，或這家銀行的版面改了。'
-                 '詳見 ~/Library/Logs/mywallet-billbot.log',
+                 f'詳見 {LOG_HINT}',
                is_failure=True)
         elif cfg.get('telegram_notify_empty', True):
             # 「這次沒事」也要說一聲。使用者指定要的，理由也站得住腳：
@@ -834,13 +912,13 @@ if __name__ == '__main__':
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         if code != 0 and not TG_FAILED_SENT:
             tg(f'❌ <b>帳單機器人</b>\n排程中止（exit {code}），帳單沒有上傳。\n'
-               '詳見 ~/Library/Logs/mywallet-billbot.log', is_failure=True)
+               f'詳見 {LOG_HINT}', is_failure=True)
         raise
     except BaseException as e:
         # 例外內容只寫進本機記錄檔，推播只帶型別 —— 訊息會經過 Telegram 的伺服器
         log(f"未預期的錯誤：{type(e).__name__}: {e}", 'ERROR')
         notify('帳單機器人', '未預期的錯誤，帳單沒有上傳')
         tg(f'❌ <b>帳單機器人</b>\n未預期的錯誤（{esc(type(e).__name__)}），'
-           '帳單沒有上傳。\n詳見 ~/Library/Logs/mywallet-billbot.log',
+           f'帳單沒有上傳。\n詳見 {LOG_HINT}',
            is_failure=True)
         sys.exit(1)

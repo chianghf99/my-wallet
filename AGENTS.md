@@ -64,7 +64,16 @@
 - **帳單機器人**（`scripts/billbot`）：**一台 24 小時開機的 Windows PC**，不在開發機上。
   開發機（macOS）那側的排程、app、設定檔、帳本、記錄檔與 Keychain 憑證都已清除，
   **所以開發機不是回退路徑** —— 遇到問題方向是修 Windows，不要提議搬回去。
-  平台差異在 `origin/billbot-windows` 分支上，還沒合併回 `main`。
+  跨平台支援已合併回 `main`（macOS / Windows 共用同一份 `bill_bot.py`，由執行平台自動切換 `jsc` / Node 與系統密碼庫），Mac 與 Windows PC 統一在 `main` 分支協作。
+- **即時報價橋接器**（`scripts/quotebridge/quote_bridge.py`）：Windows PC 排程 `MyWallet-QuoteBridge`（`pythonw.exe` 開機 `Interactive` 常駐）。
+  以永豐 Shioaji 1.8.1 單一連線全包台股、美股複委託（含盤前／盤後／夜盤）與台灣期貨日夜盤（Finnhub WS / Yahoo v8 / 期交所 MIS 退居自動備援），以 1 秒節流推送到 Firebase Realtime Database `/liveQuotes/{owner_uid}`，並讀取前端同步過來的純代號 `/liveSubscriptions/{owner_uid}`。
+  前端「即時」開關僅更新 Vue 記憶體與閃爍動畫，**絕不寫入 Firestore 或觸發每日快照**；美股盤外仍嚴守 `extendedPrice` 雙軌分離。金鑰存放於 Windows 本機 `~/.config/mywallet/quote_secrets.json`（嚴格 ACL、不進版控），Firebase Auth 複用 `billbot.json` 與 Windows 認證管理員 `mywallet-billbot-firebase`。
+
+## Git 多機協作規則（Mac ↔ Windows PC / 小艾）
+
+- **統一在 `main` 分支工作**（GitHub Pages 部署來源即為 `main`，不可長期停留在獨立分支）。
+- 動手前先執行 `git status`、`git fetch origin` 並確認 `git pull --ff-only`。
+- 改完並跑過對應測試後，務必 `git commit`（遵守下方無個資規範）並 `git push origin main`。
 
 ## 不可違反的約束
 
@@ -81,7 +90,7 @@
 
 ## 測試
 
-`scripts/test-*.mjs` 全部用 node 直接跑，另有 `scripts/billbot/test_bill_bot.py`。
+`scripts/test-*.mjs` 全部用 node 直接跑，另有 `scripts/billbot/test_bill_bot.py` 與 `scripts/quotebridge/test_quote_bridge.py`。
 **改到 `js/utils/` 底下任何共用邏輯，就把 `scripts/test-*.mjs` 全跑一遍**
 （不要只跑你覺得相關的那幾支，CI 也是全跑）：
 

@@ -13,6 +13,14 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.2.1", date: "2026-12-14",
+        items: [
+            "<strong>期貨部位補上今日漲跌與今日損益顯示</strong>：在桌機「目前價格」與手機「建倉 → 現價」下方補上今日漲跌點數與漲跌幅，並在「未平倉損益」卡片下方顯示期貨今日損益合計（同時打通即時串流與手動更新期貨兩條路徑的昨收參考價）。",
+            "<strong>修正即時報價開盤實測問題</strong>：補齊 Firebase RTDB 長輪詢降級所需之 CSP 白名單（<code>script-src</code> / <code>frame-src</code>）與連線／權限紅燈診斷；修正 Shioaji 1.8.1 台股昨收參考價來源（由合約資訊與漲跌點數三層保底），解決開盤漲跌基準錯位。",
+            "<strong>改善美股即時雙軌體驗</strong>：休市與盤外時段同步以 RTDB 正規盤收盤價對齊主價與盤外基準（不混入盤外價），並為美股 23H 夜盤補上無 tick 時的 Yahoo 自動補位。"
+        ]
+    },
+    {
         version: "v6.2.0", date: "2026-12-12",
         items: [
             "<strong>即時報價串流正式上線（永豐 Shioaji 單一連線全包台股 + 美股複委託 + 期貨）</strong>：頂端操作列新增「即時」開關與連線狀態燈（脈動綠燈＝串流中、黃燈＝在線休市待命、灰燈＝橋接器離線），透過 Firebase Realtime Database 接收 Windows 常駐橋接器推送的逐筆報價，價格跳動時附帶紅漲綠跌底色閃爍提示（Finnhub / Yahoo / MIS 自動退居備援）。",

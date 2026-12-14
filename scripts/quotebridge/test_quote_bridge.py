@@ -302,6 +302,48 @@ class QuoteBridgePureTests(unittest.TestCase):
         sp = store.pop_payload(now=200)['products']['TMF']
         self.assertEqual(sp['near_last'], 37320.0)
 
+    def test_tw_snapshot_and_tick_reference_close_fallbacks(self):
+        class FakeTwSnap:
+            def __init__(self, code, close, change_price):
+                self.code = code
+                self.close = close
+                self.change_price = change_price
+
+        class FakeTwTick:
+            def __init__(self, code, close, price_chg, simtrade=0):
+                self.code = code
+                self.close = close
+                self.price_chg = price_chg
+                self.simtrade = simtrade
+
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=10)
+        tw_prev = {}
+
+        # 1) Snapshot 沒有 reference 欄位時，用 close - change_price（含正、負、平盤 0）推算 pc
+        qb.apply_shioaji_snapshot(buf, FakeTwSnap('2330', 2070, 60), 'tw', tw_prev)
+        qb.apply_shioaji_snapshot(buf, FakeTwSnap('0050', 88.35, 2.2), 'tw', tw_prev)
+        qb.apply_shioaji_snapshot(buf, FakeTwSnap('2454', 1400, 0), 'tw', tw_prev)
+        patch = buf.pop_patch(now_ms=100)
+        self.assertEqual(patch['tw/2330']['pc'], 2010.0)
+        self.assertEqual(patch['tw/0050']['pc'], 86.15)
+        self.assertEqual(patch['tw/2454']['pc'], 1400.0)
+
+        # 2) 已預填官方 reference（來自 api.contracts.info）時優先保留，不被 change_price 蓋掉
+        tw_prev2 = {'2330': 2005.0}
+        qb.apply_shioaji_snapshot(buf, FakeTwSnap('2330', 2070, 60), 'tw', tw_prev2)
+        p2 = buf.pop_patch(now_ms=200)
+        self.assertEqual(p2['tw/2330']['pc'], 2005.0)
+
+        # 3) TickSTKv1 在 prev_close_map 為空時以 close - price_chg 補算 pc，且後續無 pc 更新不洗掉既有 pc
+        tw_prev3 = {}
+        qb.apply_shioaji_tw_tick(buf, FakeTwTick('2317', 255.0, -5.0), tw_prev3)
+        p3 = buf.pop_patch(now_ms=300)
+        self.assertEqual(p3['tw/2317']['pc'], 260.0)
+        buf.update_tw('2317', 256.0, pc=None, ts=400)
+        p4 = buf.pop_patch(now_ms=400)
+        self.assertEqual(p4['tw/2317']['pc'], 260.0)
+
 
 if __name__ == '__main__':
     unittest.main()

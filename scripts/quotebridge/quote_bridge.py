@@ -269,8 +269,18 @@ def apply_shioaji_tw_tick(buf, tick, prev_close_map):
         return
     code = getattr(tick, 'code', None)
     close = float(getattr(tick, 'close', 0) or 0)
-    if code and close > 0:
-        buf.update_tw(code, close, pc=(prev_close_map or {}).get(code))
+    if not code or close <= 0:
+        return
+    pc = (prev_close_map or {}).get(code)
+    if not (pc and pc > 0):
+        chg = getattr(tick, 'price_chg', None)
+        if isinstance(chg, (int, float)) and not isinstance(chg, bool):
+            derived = round(close - float(chg), 4)
+            if derived > 0:
+                pc = derived
+                if prev_close_map is not None:
+                    prev_close_map[code] = pc
+    buf.update_tw(code, close, pc=pc)
 
 
 def apply_shioaji_us_tick(buf, tick, prev_close_map):
@@ -540,22 +550,32 @@ def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, s
     if not code:
         return
     ref_p = float(getattr(snap, 'reference', 0) or getattr(snap, 'reference_price', 0) or 0)
+    if ref_p <= 0 and prev_close_map is not None:
+        cached_ref = prev_close_map.get(code)
+        if isinstance(cached_ref, (int, float)) and cached_ref > 0:
+            ref_p = float(cached_ref)
+    last_p = float(getattr(snap, 'close', 0) or 0)
+    if ref_p <= 0 and last_p > 0:
+        chg = getattr(snap, 'change_price', None)
+        if isinstance(chg, (int, float)) and not isinstance(chg, bool):
+            derived = round(last_p - float(chg), 4)
+            if derived > 0:
+                ref_p = derived
 
     if kind == 'tw':
         if ref_p > 0 and prev_close_map is not None:
             prev_close_map[code] = ref_p
-        last_p = float(getattr(snap, 'close', 0) or 0)
         if last_p > 0:
             buf.update_tw(code, last_p, pc=ref_p or None)
     elif kind == 'us':
         if ref_p > 0 and prev_close_map is not None:
             prev_close_map[code] = ref_p
-        reg_p = float(getattr(snap, 'close', 0) or 0)
+        reg_p = last_p
         ext_p = float(getattr(snap, 'ext_close', 0) or 0)
         if ext_p <= 0 and _is_us_extended_session(getattr(snap, 'session', None)):
-            last_p = float(getattr(snap, 'last_price', 0) or 0)
-            if last_p > 0:
-                ext_p = last_p
+            lp = float(getattr(snap, 'last_price', 0) or 0)
+            if lp > 0:
+                ext_p = lp
         if reg_p > 0 or ext_p > 0:
             buf.update_us(
                 code,
@@ -565,7 +585,6 @@ def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, s
             )
     elif kind == 'fut':
         meta = (fut_code_map or {}).get(code)
-        last_p = float(getattr(snap, 'close', 0) or 0)
         if meta and last_p > 0:
             if meta.get('to_rtdb', True):
                 sym = meta['symbol']
@@ -597,10 +616,17 @@ class QuoteBuffer:
         clean = normalize_tw_symbol(symbol)
         if not clean or not (p > 0):
             return
-        entry = {'p': round(float(p), 4), 'ts': int(ts or time.time() * 1000)}
-        if pc and pc > 0:
-            entry['pc'] = round(float(pc), 4)
-        self._stage(f"tw/{clean}", entry, cmp_keys=('p', 'pc'))
+        with self._lock:
+            prev = dict(self._last_values.get(f"tw/{clean}") or {})
+            entry = dict(prev)
+            entry['p'] = round(float(p), 4)
+            if pc and pc > 0:
+                entry['pc'] = round(float(pc), 4)
+            if prev and all(prev.get(k) == entry.get(k) for k in ('p', 'pc')):
+                return
+            entry['ts'] = int(ts or time.time() * 1000)
+            self._last_values[f"tw/{clean}"] = entry
+            self._dirty[f"tw/{clean}"] = entry
 
     def update_us(self, symbol, p=None, pc=None, ext=None, ts=None):
         key = encode_rtdb_key(symbol)
@@ -889,6 +915,16 @@ class QuoteBridge:
 
             if new_contracts:
                 prev_map = self._us_prev_close if kind == 'us' else self._tw_prev_close
+                if kind == 'tw':
+                    for c in new_contracts:
+                        try:
+                            info = api.contracts.info(c)
+                            ref_val = float(getattr(info, 'reference', 0) or 0)
+                            c_code = getattr(c, 'code', None)
+                            if c_code and ref_val > 0:
+                                prev_map[c_code] = ref_val
+                        except Exception:
+                            pass
                 try:
                     snaps = api.snapshots(new_contracts)
                     for s in snaps:

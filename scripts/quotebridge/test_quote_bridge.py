@@ -8,6 +8,7 @@
 import sys
 import unittest
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -388,6 +389,94 @@ class QuoteBridgePureTests(unittest.TestCase):
         qb.apply_shioaji_fop_tick(buf, FakeFopTick('MXFL6', 37280, price_chg=-40), fmap, 'night', prev_close_map=fut_prev2)
         p3 = buf.pop_patch(now_ms=300)
         self.assertEqual(p3['futures/MTX']['pc'], 37320.0)
+
+    def test_shioaji_v18_str_decimal_fields_and_us_preopen_guard(self):
+        class FakeStrTwTick:
+            def __init__(self, code, close, price_chg):
+                self.code = code
+                self.close = close
+                self.price_chg = price_chg
+                self.simtrade = False
+
+        class FakeStrFopTick:
+            def __init__(self, code, close, price_chg):
+                self.code = code
+                self.close = close
+                self.price_chg = price_chg
+                self.simtrade = False
+
+        class FakeDecimalUsTick:
+            def __init__(self, code, close, price_chg, updates_last=True):
+                self.code = code
+                self.close = close
+                self.price = close
+                self.price_chg = price_chg
+                self.updates_last = updates_last
+                self.session = None
+
+        class FakeUsPreopenSnap:
+            def __init__(self, code, open_p, close_p, ref_p):
+                self.code = code
+                self.open = open_p
+                self.close = close_p
+                self.reference = ref_p
+                self.ext_close = None
+                self.session = None
+
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=10)
+
+        # 1) Shioaji 1.8.1 TickSTKv1.close / price_chg 為 str 時仍能正確解析並推算 pc
+        tw_prev = {}
+        qb.apply_shioaji_tw_tick(buf, FakeStrTwTick('2330', '1085.0', '15.0'), tw_prev)
+        p_tw = buf.pop_patch(now_ms=100)
+        self.assertEqual(p_tw['tw/2330']['p'], 1085.0)
+        self.assertEqual(p_tw['tw/2330']['pc'], 1070.0)
+
+        # 2) TickFOPv1.price_chg 為負字串時正確推算 pc
+        fut_prev = {}
+        fmap = {'MXFA7': {'symbol': 'MTX', 'cid': 'MXF', 'contract_month': '202701', 'is_near': True, 'to_rtdb': True}}
+        qb.apply_shioaji_fop_tick(buf, FakeStrFopTick('MXFA7', '35100', '-80'), fmap, 'night', prev_close_map=fut_prev)
+        p_fut = buf.pop_patch(now_ms=200)
+        self.assertEqual(p_fut['futures/MTX']['p'], 35100.0)
+        self.assertEqual(p_fut['futures/MTX']['pc'], 35180.0)
+
+        # 3) 美股盤前 UsSnapshot(open=0, close==reference) 不得寫入 pc=close 把漲跌洗成 0%
+        us_prev = {}
+        qb.apply_shioaji_snapshot(buf, FakeUsPreopenSnap('AAPL', 0.0, 250.0, 250.0), 'us', us_prev)
+        p_us_snap = buf.pop_patch(now_ms=300)
+        self.assertEqual(us_prev['AAPL'], 250.0)
+        self.assertEqual(p_us_snap['us/AAPL']['p'], 250.0)
+        self.assertNotIn('pc', p_us_snap['us/AAPL'])
+
+        # 4) UsTick updates_last=False 略過；updates_last=True + Decimal price_chg 正常更新
+        us_prev2 = {}
+        qb.apply_shioaji_us_tick(buf, FakeDecimalUsTick('MSFT', Decimal('410.0'), Decimal('5.0'), updates_last=False), us_prev2)
+        self.assertIsNone(buf.pop_patch(force_heartbeat=False, now_ms=400))
+        qb.apply_shioaji_us_tick(buf, FakeDecimalUsTick('MSFT', Decimal('415.0'), Decimal('5.0'), updates_last=True), us_prev2)
+        p_us_tick = buf.pop_patch(now_ms=500)
+        self.assertEqual(p_us_tick['us/MSFT']['p'], 415.0)
+        self.assertEqual(p_us_tick['us/MSFT']['pc'], 410.0)
+
+    def test_session_epoch_fatal_error_and_stream_health(self):
+        class TokenError(Exception):
+            pass
+
+        self.assertTrue(qb.is_shioaji_fatal_session_error(TokenError('expired')))
+        self.assertTrue(qb.is_shioaji_fatal_session_error(RuntimeError('StatusCode: 401, Detail: Token is expired')))
+        self.assertTrue(qb.is_shioaji_fatal_session_error(RuntimeError('SubCode(SessionNotEstablished)')))
+        self.assertFalse(qb.is_shioaji_fatal_session_error(RuntimeError('temporary read timeout')))
+
+        self.assertEqual(qb.compute_shioaji_session_epoch(datetime(2026, 12, 16, 8, 30, tzinfo=TZ_TP)), '2026-12-16_early')
+        self.assertEqual(qb.compute_shioaji_session_epoch(datetime(2026, 12, 16, 9, 0, tzinfo=TZ_TP)), '2026-12-16_day')
+        self.assertEqual(qb.compute_shioaji_session_epoch(datetime(2026, 12, 16, 14, 55, tzinfo=TZ_TP)), '2026-12-16_night')
+
+        # 訂閱初期尚在寬限期內視為健康，逾寬限期仍無 tick 則降級；有 tick 但超過 120s 無更新亦降級
+        self.assertFalse(qb.is_shioaji_stream_healthy(False, 100.0, 100.0, 110.0))
+        self.assertTrue(qb.is_shioaji_stream_healthy(True, 100.0, 0.0, 150.0, grace_sec=90.0))
+        self.assertFalse(qb.is_shioaji_stream_healthy(True, 100.0, 0.0, 200.0, grace_sec=90.0))
+        self.assertTrue(qb.is_shioaji_stream_healthy(True, 100.0, 200.0, 300.0, stale_sec=120.0))
+        self.assertFalse(qb.is_shioaji_stream_healthy(True, 100.0, 200.0, 330.0, stale_sec=120.0))
 
 
 if __name__ == '__main__':

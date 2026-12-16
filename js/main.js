@@ -128,7 +128,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             previousClose: s.previousClose,
                             extendedPrice: s.extendedPrice ?? null,
                             extendedBasePrice: s.extendedBasePrice ?? null,
-                            extendedUpdatedAt: s.extendedUpdatedAt ?? null
+                            extendedUpdatedAt: s.extendedUpdatedAt ?? null,
+                            priceUpdatedAt: s.priceUpdatedAt ?? null
                         });
                     }
                     for (const k of _stockBasePrices.keys()) {
@@ -142,7 +143,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         keep.add(p.id);
                         _futuresBasePrices.set(p.id, {
                             currentPrice: p.currentPrice,
-                            previousClose: p.previousClose ?? null
+                            previousClose: p.previousClose ?? null,
+                            priceUpdatedAt: p.priceUpdatedAt ?? null
                         });
                     }
                     for (const k of _futuresBasePrices.keys()) {
@@ -202,12 +204,14 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         stock.extendedPrice = base.extendedPrice;
                         stock.extendedBasePrice = base.extendedBasePrice;
                         stock.extendedUpdatedAt = base.extendedUpdatedAt;
+                        stock.priceUpdatedAt = base.priceUpdatedAt;
                     }
                     for (const pos of futuresPositions.value) {
                         const base = _futuresBasePrices.get(pos.id);
                         if (!base) continue;
                         pos.currentPrice = base.currentPrice;
                         pos.previousClose = base.previousClose;
+                        pos.priceUpdatedAt = base.priceUpdatedAt;
                     }
                     liveQuoteFlash.value = {};
                 };
@@ -1313,11 +1317,18 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                               const q = quotes.get(`${sym}|${pos.expiry || ''}`);
                               if (!q || !(q.price > 0)) return;
                               pos.currentPrice = Number(q.price);
-                              const payload = { currentPrice: Number(q.price), updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+                              const futUpdatedAtMs = Date.now();
+                              pos.priceUpdatedAt = futUpdatedAtMs;
+                              const payload = { currentPrice: Number(q.price), priceUpdatedAt: futUpdatedAtMs, updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
                               if (Number(q.prevClose) > 0) {
                                   pos.previousClose = Number(q.prevClose);
                                   payload.previousClose = Number(q.prevClose);
                               }
+                              _futuresBasePrices.set(pos.id, {
+                                  currentPrice: pos.currentPrice,
+                                  previousClose: pos.previousClose ?? null,
+                                  priceUpdatedAt: pos.priceUpdatedAt
+                              });
                               const ref = db.collection('users').doc(user.value.uid).collection('futures_positions').doc(pos.id);
                               batch.update(ref, payload);
                               updatedCount++;
@@ -3147,7 +3158,21 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     // v5.9.0: 匯率還沒確認過（線上 API 失敗，本機與雲端也都沒有上次的值）時，美股與美金會用寫死的
                     // 保底匯率計價。這種數字一旦寫進 history 就會永久留在走勢圖上，寧可這天不記錄。
                     if (!exchangeRateConfirmed.value) { console.warn('[快照] 匯率尚未確認，略過今日快照以免污染歷史資料'); return; }
-                    const todayStr = getLocalDate(); const historyRef = db.collection('users').doc(user.value.uid).collection('history').doc(todayStr); const currentHour = new Date().getHours(); const snapshot = { date: todayStr, timestamp: firebase.firestore.FieldValue.serverTimestamp(), savedHour: currentHour, totalVal: grandTotalValue.value, twVal: twStats.value.value, usVal: usStats.value.value, twCash: cashData.value.twd || 0, usCash: cashData.value.usd || 0, loan: totalLoanBalance.value, totalPnL: grandTotalPnL.value, twPnL: twStats.value.pnl, usPnL: usStats.value.pnl, realestate: realEstateTotalMarket.value, leverage: leverageRatio.value, exposure: exposureRatio.value, funds: mutualFundTotalValue.value, futures: futuresEquity.value,
+                    // v6.2.2: 啟用即時報價時以 Firestore 乾淨基底價計算快照，絕不寫入 RTDB 即時或過期價。
+                    const snapPortfolio = (liveQuotesEnabled.value && _stockBasePrices.size > 0)
+                        ? computePortfolio({
+                            twStocks: twStockList.value.map(s => { const b = _stockBasePrices.get(s.id); return b ? { ...s, currentPrice: b.currentPrice, previousClose: b.previousClose } : s; }),
+                            usStocks: usStockList.value.map(s => { const b = _stockBasePrices.get(s.id); return b ? { ...s, currentPrice: b.currentPrice, previousClose: b.previousClose } : s; }),
+                            cash: cashData.value,
+                            loans: loanList.value,
+                            realEstate: realEstateList.value,
+                            funds: mutualFundList.value,
+                            futuresPositions: futuresPositions.value.map(p => { const b = _futuresBasePrices.get(p.id); return b ? { ...p, currentPrice: b.currentPrice, previousClose: b.previousClose } : p; }),
+                            futuresMargin: futuresMargin.value,
+                            rate: exchangeRate.value
+                        })
+                        : portfolio.value;
+                    const todayStr = getLocalDate(); const historyRef = db.collection('users').doc(user.value.uid).collection('history').doc(todayStr); const currentHour = new Date().getHours(); const snapshot = { date: todayStr, timestamp: firebase.firestore.FieldValue.serverTimestamp(), savedHour: currentHour, totalVal: snapPortfolio.grandTotalValue, twVal: snapPortfolio.twStats.value, usVal: snapPortfolio.usStats.value, twCash: cashData.value.twd || 0, usCash: cashData.value.usd || 0, loan: snapPortfolio.totalLoan, totalPnL: snapPortfolio.grandTotalPnL, twPnL: snapPortfolio.twStats.pnl, usPnL: snapPortfolio.usStats.pnl, realestate: snapPortfolio.realEstateValue, leverage: snapPortfolio.leverageRatio, exposure: snapPortfolio.exposureRatio, funds: snapPortfolio.fundsValue, futures: snapPortfolio.futuresEquity,
                         // v5.9.0: 存下當日匯率，歷史圖表才能用「當時的匯率」換算美股，而不是拿今天的匯率去改寫過去。
                         rate: exchangeRate.value }; if (currentHour >= 21) { const doc = await historyRef.get(); if (doc.exists) { const existingSavedHour = doc.data().savedHour; if (existingSavedHour !== undefined && existingSavedHour < 21 && doc.data().totalVal > 0) { return; } } } await historyRef.set(snapshot, { merge: true }); };
 
@@ -4377,11 +4402,14 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             try {
                                 const data = await fetchStockData(stock);
                                 if (data) {
+                                    const priceUpdatedAtMs = Date.now();
                                     stock.currentPrice = data.regularMarketPrice;
                                     stock.previousClose = data.previousClose;
+                                    stock.priceUpdatedAt = priceUpdatedAtMs;
                                     const updatePayload = {
                                         currentPrice: data.regularMarketPrice,
-                                        previousClose: data.previousClose
+                                        previousClose: data.previousClose,
+                                        priceUpdatedAt: priceUpdatedAtMs
                                     };
                                     if (marketType === 'US' || stock.currency === 'USD') {
                                         if (data.extendedPrice > 0) {
@@ -4398,6 +4426,14 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                             updatePayload.extendedBasePrice = null;
                                         }
                                     }
+                                    _stockBasePrices.set(stock.id, {
+                                        currentPrice: stock.currentPrice,
+                                        previousClose: stock.previousClose,
+                                        extendedPrice: stock.extendedPrice ?? null,
+                                        extendedBasePrice: stock.extendedBasePrice ?? null,
+                                        extendedUpdatedAt: stock.extendedUpdatedAt ?? null,
+                                        priceUpdatedAt: stock.priceUpdatedAt
+                                    });
                                     const ref = db.collection('users').doc(user.value.uid).collection('stocks').doc(stock.id);
                                     batch.update(ref, updatePayload);
                                     hasUpdates = true;
@@ -4464,11 +4500,14 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const data = await fetchStockData(stock);
 
                         if (data) {
+                            const priceUpdatedAtMs = Date.now();
                             stock.currentPrice = data.regularMarketPrice;
                             stock.previousClose = data.previousClose;
+                            stock.priceUpdatedAt = priceUpdatedAtMs;
                             const updatePayload = {
                                 currentPrice: data.regularMarketPrice,
-                                previousClose: data.previousClose
+                                previousClose: data.previousClose,
+                                priceUpdatedAt: priceUpdatedAtMs
                             };
                             if (stock.marketType === 'us' || (!stock.marketType && stock.currency === 'USD')) {
                                 if (data.extendedPrice > 0) {
@@ -4485,6 +4524,14 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                     updatePayload.extendedBasePrice = null;
                                 }
                             }
+                            _stockBasePrices.set(stock.id, {
+                                currentPrice: stock.currentPrice,
+                                previousClose: stock.previousClose,
+                                extendedPrice: stock.extendedPrice ?? null,
+                                extendedBasePrice: stock.extendedBasePrice ?? null,
+                                extendedUpdatedAt: stock.extendedUpdatedAt ?? null,
+                                priceUpdatedAt: stock.priceUpdatedAt
+                            });
 
                             await db.collection('users').doc(user.value.uid).collection('stocks').doc(stock.id).update(updatePayload);
 

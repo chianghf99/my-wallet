@@ -152,6 +152,39 @@ check('橋接器健康：無資料 → offline',
     'offline'
 );
 
+// --- priceUpdatedAt 防倒蓋：RTDB 過期報價不得覆蓋較新的 Firestore 手動更新 ---
+check('台股：RTDB ts 早於 priceUpdatedAt 時忽略（回傳 null）',
+    resolveLiveStockUpdate(
+        { symbol: '2330.TW', currency: 'TWD', marketType: 'tse', currentPrice: 1090, priceUpdatedAt: 1700000000500 },
+        liveData,
+        null
+    ),
+    null
+);
+check('美股：RTDB ts 早於 priceUpdatedAt 時忽略（回傳 null）',
+    resolveLiveStockUpdate(
+        { symbol: 'NVDA', currency: 'USD', marketType: 'us', currentPrice: 145.0, priceUpdatedAt: 1700000000500 },
+        liveData,
+        { code: 'regular', isExtended: false, isTrading: true }
+    ),
+    null
+);
+check('美股：RTDB ts 晚於或等於 priceUpdatedAt 時正常套用',
+    resolveLiveStockUpdate(
+        { symbol: 'NVDA', currency: 'USD', marketType: 'us', currentPrice: 141.0, priceUpdatedAt: 1700000000200 },
+        liveData,
+        { code: 'regular', isExtended: false, isTrading: true }
+    ),
+    { currentPrice: 142.5, previousClose: 140.0, ts: 1700000000200 }
+);
+check('期貨：RTDB ts 早於 priceUpdatedAt 時忽略（回傳 null）',
+    resolveLiveFuturesUpdate(
+        { symbol: 'TX', expiry: '2026-12-16', currentPrice: 23200, priceUpdatedAt: 1700000000500 },
+        liveData
+    ),
+    null
+);
+
 if (fail > 0) {
     console.log(`\n❌ 共 ${fail} 項失敗`);
     process.exit(1);

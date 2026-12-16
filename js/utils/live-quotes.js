@@ -66,6 +66,7 @@ export const buildSubscriptionPayload = (stocks = [], futuresPositions = []) => 
  */
 export const resolveLiveStockUpdate = (stock, liveData, usSession) => {
     if (!stock || !stock.symbol || !liveData) return null;
+    const baseUpdatedAt = Number(stock.priceUpdatedAt) || 0;
 
     if (!isUsStockItem(stock)) {
         const clean = normalizeTwSymbol(stock.symbol);
@@ -73,10 +74,12 @@ export const resolveLiveStockUpdate = (stock, liveData, usSession) => {
         if (!entry) return null;
         const p = Number(entry.p);
         if (!Number.isFinite(p) || p <= 0) return null;
+        const ts = Number(entry.ts) || 0;
+        if (baseUpdatedAt > 0 && ts > 0 && ts < baseUpdatedAt) return null;
         const pc = Number(entry.pc);
         const out = { currentPrice: p };
         if (Number.isFinite(pc) && pc > 0) out.previousClose = pc;
-        out.ts = Number(entry.ts) || 0;
+        out.ts = ts;
         return out;
     }
 
@@ -88,6 +91,7 @@ export const resolveLiveStockUpdate = (stock, liveData, usSession) => {
     const pc = Number(entry.pc);
     const ext = Number(entry.ext);
     const ts = Number(entry.ts) || 0;
+    if (baseUpdatedAt > 0 && ts > 0 && ts < baseUpdatedAt) return null;
 
     if (usSession && usSession.code === 'regular') {
         if (!Number.isFinite(p) || p <= 0) return null;
@@ -143,11 +147,14 @@ export const resolveLiveFuturesUpdate = (pos, liveData) => {
 
     const p = Number(entry.p);
     if (!Number.isFinite(p) || p <= 0) return null;
+    const ts = Number(entry.ts) || 0;
+    const baseUpdatedAt = Number(pos.priceUpdatedAt) || 0;
+    if (baseUpdatedAt > 0 && ts > 0 && ts < baseUpdatedAt) return null;
     const pc = Number(entry.pc);
     const out = {
         currentPrice: p,
         session: entry.session || null,
-        ts: Number(entry.ts) || 0
+        ts
     };
     if (Number.isFinite(pc) && pc > 0) out.previousClose = pc;
     return out;

@@ -13,6 +13,14 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.2.2", date: "2026-12-16",
+        items: [
+            "<strong>修復即時報價橋接器 Token 過期斷線與備援死鎖</strong>：修正 Shioaji 訂閱／快照遇到 401 過期或 Solace 斷線時未觸發重連、且鎖死 Finnhub / Yahoo / 期交所 MIS 備援引擎的問題；改為自動依健康狀態降級接管，並於每日換盤（<code>08:35</code>、<code>14:50</code>）與最長 12 小時例行重登，同步解決期貨結算日換月與跨日參考價刷新。",
+            "<strong>修正即時漲跌基準與型別解析</strong>：支援 Shioaji 1.8.1 <code>str</code> / <code>Decimal</code> 格式的 <code>price_chg</code> 補算昨收，並略過 <code>updates_last=false</code> 的遲報交易及美股盤前歸零參考價，避免白天的美股當日漲跌被洗成 <code>0.00%</code>。",
+            "<strong>前端防倒蓋與每日快照完全隔離</strong>：為手動更新報價加上 <code>priceUpdatedAt</code> 時間戳，避免過期 RTDB 快照倒蓋剛抓回來的最新價格；<code>saveDailySnapshot()</code> 改為強制使用 Firestore 乾淨基底價計算，確保歷史淨值不受即時或過期串流影響。"
+        ]
+    },
+    {
         version: "v6.2.1", date: "2026-12-14",
         items: [
             "<strong>期貨部位補上今日漲跌與今日損益顯示</strong>：在桌機「目前價格」與手機「建倉 → 現價」下方補上今日漲跌點數與漲跌幅，並在「未平倉損益」卡片下方顯示期貨今日損益合計（同時打通即時串流與手動更新期貨兩條路徑的昨收參考價）。",

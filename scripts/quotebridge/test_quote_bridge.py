@@ -613,6 +613,33 @@ class QuoteBridgePureTests(unittest.TestCase):
         buf.set_shioaji_status({'status': 'error', 'error': '401', 'updatedAt': 400})
         self.assertIsNone(buf.pop_patch(force_heartbeat=False, now_ms=500))
 
+    def test_get_telegram_creds_uses_iris_system_channel(self):
+        import types
+        from unittest import mock
+
+        store = {
+            ('mywallet-telegram', 'bot_token'): 'BILL_TOK',
+            ('mywallet-telegram', 'bill_chat_id'): '-100bill',
+        }
+        fake_keyring = types.SimpleNamespace(
+            get_password=lambda svc, acc: store.get((svc, acc))
+        )
+        with mock.patch.dict(sys.modules, {'keyring': fake_keyring}):
+            # 只有帳單機器人憑證時回 (None, None)，絕不混用帳單頻道
+            self.assertEqual(qb.get_telegram_creds({}), (None, None))
+            self.assertEqual(qb.get_telegram_target_label({}), '未設定')
+
+            # 只有 iris_bot_token + chat_id 時退回個人聊天室
+            store[('mywallet-telegram', 'iris_bot_token')] = 'IRIS_TOK'
+            store[('mywallet-telegram', 'chat_id')] = '999'
+            self.assertEqual(qb.get_telegram_creds({}), ('IRIS_TOK', '999'))
+            self.assertEqual(qb.get_telegram_target_label({}), 'iris_bot_token → 個人聊天室')
+
+            # 同時設有 iris_chat_id 時優先送到系統通知頻道
+            store[('mywallet-telegram', 'iris_chat_id')] = '-100sys'
+            self.assertEqual(qb.get_telegram_creds({}), ('IRIS_TOK', '-100sys'))
+            self.assertEqual(qb.get_telegram_target_label({}), 'iris_bot_token → 系統通知頻道')
+
 
 if __name__ == '__main__':
     unittest.main()

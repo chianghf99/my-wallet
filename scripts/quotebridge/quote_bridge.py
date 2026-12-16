@@ -58,6 +58,7 @@ else:
 
 KEYRING_BOT_SERVICE = 'mywallet-billbot-firebase'
 KEYRING_TG_SERVICE = 'mywallet-telegram'
+KEYRING_TG_TOKEN_ACCOUNT = 'iris_bot_token'
 TASK_NAME = 'MyWallet-QuoteBridge'
 PYTHON_WIN_PATH = r'C:\Users\chicken\AppData\Local\Programs\Python\Python313\python.exe'
 PYTHONW_WIN_PATH = r'C:\Users\chicken\AppData\Local\Programs\Python\Python313\pythonw.exe'
@@ -1001,22 +1002,39 @@ def get_bot_password(cfg):
     )
 
 
-def get_telegram_creds(cfg):
-    token = (cfg or {}).get('telegram_bot_token') or ''
-    chat_id = (cfg or {}).get('telegram_chat_id') or ''
-    if token and chat_id:
-        return token, chat_id
+def _resolve_telegram_creds(cfg):
+    cfg_tok = (cfg or {}).get('telegram_bot_token') or ''
+    cfg_cid = (cfg or {}).get('telegram_chat_id') or ''
+    if cfg_tok and cfg_cid:
+        return cfg_tok, cfg_cid, '自訂設定'
     try:
         import keyring
-        token = token or (keyring.get_password(KEYRING_TG_SERVICE, 'bot_token') or '')
-        chat_id = chat_id or (
-            keyring.get_password(KEYRING_TG_SERVICE, 'chat_id')
-            or keyring.get_password(KEYRING_TG_SERVICE, 'bill_chat_id')
-            or ''
-        )
+        token = cfg_tok or (keyring.get_password(KEYRING_TG_SERVICE, KEYRING_TG_TOKEN_ACCOUNT) or '')
+        if not token:
+            return None, None, '未設定'
+        if cfg_cid:
+            return token, cfg_cid, '自訂設定'
+        iris_cid = keyring.get_password(KEYRING_TG_SERVICE, 'iris_chat_id') or ''
+        if iris_cid:
+            return token, iris_cid, f'{KEYRING_TG_TOKEN_ACCOUNT} → 系統通知頻道'
+        personal_cid = keyring.get_password(KEYRING_TG_SERVICE, 'chat_id') or ''
+        if personal_cid:
+            return token, personal_cid, f'{KEYRING_TG_TOKEN_ACCOUNT} → 個人聊天室'
     except Exception:
         pass
-    return (token, chat_id) if (token and chat_id) else (None, None)
+    return None, None, '未設定'
+
+
+def get_telegram_creds(cfg):
+    """僅讀取小艾（iris_bot_token），優先使用系統通知專屬頻道（iris_chat_id）。"""
+    token, chat_id, _ = _resolve_telegram_creds(cfg)
+    return token, chat_id
+
+
+def get_telegram_target_label(cfg):
+    """回傳不含機密的 Telegram 推播目標說明。"""
+    _, _, label = _resolve_telegram_creds(cfg)
+    return label
 
 
 def send_telegram_alert(cfg, text):
@@ -1814,8 +1832,8 @@ class QuoteBridge:
         ]
         for t in threads:
             t.start()
-        tg_tok, tg_cid = get_telegram_creds(self.cfg)
-        log(f"Telegram 故障告警：{'已就緒' if (tg_tok and tg_cid) else '未設定'}")
+        tg_tok, tg_cid, tg_label = _resolve_telegram_creds(self.cfg)
+        log(f"Telegram 故障告警：{'已就緒（' + tg_label + '）' if (tg_tok and tg_cid) else '未設定'}")
         log('報價橋接器啟動完成' + ('（--force-live 測試模式）' if self.force_live else ''))
         try:
             while not self.stop_event.is_set():

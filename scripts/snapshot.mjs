@@ -289,7 +289,8 @@ const processUser = async (db, uid, rate, label) => {
             stock.previousClose = quote.prevClose;
             batch.update(userRef.collection('stocks').doc(stock.id), {
                 currentPrice: quote.price,
-                previousClose: quote.prevClose
+                previousClose: quote.prevClose,
+                priceUpdatedAt: Date.now()
             });
             ok++;
         } else {
@@ -311,7 +312,10 @@ const processUser = async (db, uid, rate, label) => {
             const price = cache.get(key)?.price;
             if (price > 0) {
                 pos.currentPrice = price;
-                batch.update(userRef.collection('futures_positions').doc(pos.id), { currentPrice: price });
+                batch.update(userRef.collection('futures_positions').doc(pos.id), {
+                    currentPrice: price,
+                    priceUpdatedAt: Date.now()
+                });
             }
         }
     }

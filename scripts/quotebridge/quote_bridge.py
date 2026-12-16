@@ -727,6 +727,43 @@ def apply_shioaji_snapshot(buf, snap, kind, prev_close_map, fut_code_map=None, s
     return None
 
 
+def sync_tw_offhours_snapshot(api, buf, prev_close_map, symbols):
+    """台股盤外對齊用：單次查詢官方參考價與收盤快照寫入緩衝區，不訂閱串流。"""
+    contracts = []
+    for sym in sorted({str(s).strip() for s in (symbols or []) if s}):
+        c = api.contracts.get(sym, region='TW')
+        if c is not None:
+            contracts.append(c)
+    if not contracts:
+        return 0
+
+    for c in contracts:
+        try:
+            info = api.contracts.info(c)
+            ref_val = _to_float(getattr(info, 'reference', None)) or 0.0
+            c_code = getattr(c, 'code', None)
+            if c_code and ref_val > 0 and prev_close_map is not None:
+                prev_close_map[c_code] = ref_val
+        except Exception as e:
+            if is_shioaji_fatal_session_error(e):
+                raise
+
+    try:
+        snaps = api.snapshots(contracts)
+    except Exception as e:
+        if is_shioaji_fatal_session_error(e):
+            raise
+        log(f"台股盤外收盤快照略過：{e}", 'WARN')
+        return 0
+
+    synced = 0
+    for s in snaps or []:
+        apply_shioaji_snapshot(buf, s, 'tw', prev_close_map)
+        if (_to_float(getattr(s, 'close', None)) or 0.0) > 0:
+            synced += 1
+    return synced
+
+
 class QuoteBuffer:
     """執行緒安全的報價節流緩衝區，產生 Firebase RTDB 多路徑 PATCH dict。"""
 
@@ -1033,6 +1070,7 @@ class QuoteBridge:
         cur_fut_session = [None]
         login_at = 0.0
         login_epoch = None
+        tw_offhours_synced_sig = None
 
         def _reset_market_tracking(kind):
             if kind == 'tw':
@@ -1081,6 +1119,7 @@ class QuoteBridge:
             _reset_market_tracking('fut')
             login_at = 0.0
             login_epoch = None
+            tw_offhours_synced_sig = None
             self.spread_store.set_session(None, 'shioaji')
             sp_off = self.spread_store.pop_payload(force=False)
             if sp_off and sp_off.get('products'):
@@ -1276,6 +1315,16 @@ class QuoteBridge:
                         if c:
                             wanted_tw[sym] = c
                 sync_group(wanted_tw, sub_tw, 'tw')
+                if tw_active:
+                    tw_offhours_synced_sig = None
+                elif subs['tw']:
+                    tw_sig = (cur_epoch, tuple(sorted(set(subs['tw']))))
+                    if tw_offhours_synced_sig != tw_sig:
+                        self._tw_prev_close.clear()
+                        synced_tw = sync_tw_offhours_snapshot(api, self.buf, self._tw_prev_close, subs['tw'])
+                        if synced_tw > 0:
+                            tw_offhours_synced_sig = tw_sig
+                            log(f"台股盤外單次收盤快照同步完成：{synced_tw} 檔")
                 now_ts = time.time()
                 tw_healthy = is_shioaji_stream_healthy(bool(sub_tw), self._shioaji_tw_sub_at, self._last_shioaji_tw_tick_at, now_ts)
                 if tw_active and sub_tw:

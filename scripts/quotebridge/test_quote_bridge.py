@@ -160,6 +160,61 @@ class QuoteBridgePureTests(unittest.TestCase):
         )
         self.assertEqual([c.code for c in night_settle], ['MXFA7', 'MXFB7'])
 
+    def test_sync_tw_offhours_snapshot_updates_close_and_raises_on_401(self):
+        class FakeContract:
+            def __init__(self, code):
+                self.code = code
+
+        class FakeInfo:
+            def __init__(self, reference):
+                self.reference = reference
+
+        class FakeSnap:
+            def __init__(self, code, close, change_price):
+                self.code = code
+                self.close = close
+                self.change_price = change_price
+
+        class FakeContractsApi:
+            def __init__(self, mapping, refs):
+                self.mapping = mapping
+                self.refs = refs
+
+            def get(self, sym, region=None):
+                return self.mapping.get(sym) if region == 'TW' else None
+
+            def info(self, contract):
+                return FakeInfo(self.refs[contract.code])
+
+        class FakeApi:
+            def __init__(self, raise_401=False):
+                self.contracts = FakeContractsApi({'2330': FakeContract('2330')}, {'2330': 2000.0})
+                self.raise_401 = raise_401
+                self.subscribe_called = False
+
+            def snapshots(self, contracts):
+                if self.raise_401:
+                    raise RuntimeError('StatusCode: 401, Detail: Token is expired')
+                return [FakeSnap('2330', 2020.0, 20.0)]
+
+            def subscribe(self, *args, **kwargs):
+                self.subscribe_called = True
+
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=10)
+        prev_map = {}
+        api_ok = FakeApi(raise_401=False)
+        synced = qb.sync_tw_offhours_snapshot(api_ok, buf, prev_map, ['2330'])
+        self.assertEqual(synced, 1)
+        self.assertFalse(api_ok.subscribe_called)
+        patch = buf.pop_patch(now_ms=100)
+        self.assertEqual(patch['tw/2330']['p'], 2020.0)
+        self.assertEqual(patch['tw/2330']['pc'], 2000.0)
+
+        api_err = FakeApi(raise_401=True)
+        with self.assertRaises(RuntimeError):
+            qb.sync_tw_offhours_snapshot(api_err, buf, {}, ['2330'])
+
     def test_apply_shioaji_us_tick_dual_track(self):
         class FakeSession:
             def __init__(self, name, is_ext):

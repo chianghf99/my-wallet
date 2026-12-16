@@ -13,6 +13,14 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.2.3", date: "2026-12-17",
+        items: [
+            "<strong>永豐 Shioaji 故障 Telegram 主動告警與燈號降級顯影</strong>：橋接器連續重連失敗 3 次或盤中必跳時段靜默超過 3 分鐘，立即發送 Telegram 告警（同故障 60 分鐘防洗版），恢復後再補發復原通知；同步將 <code>shioaji</code> 狀態寫入 RTDB，讓前端「即時」按鈕清楚區分<strong>橘燈降級備援中</strong>與<strong>紅燈來源異常</strong>，不再被備援綠燈或休市黃燈掩蓋。",
+            "<strong>台股盤外單次收盤快照與排程防倒蓋</strong>：台股收盤後或盤外重啟時由 Shioaji 補打單次官方參考價與收盤快照對齊 RTDB；每日 14:30 快照排程寫回 Firestore 時亦補上 <code>priceUpdatedAt</code>，確保過期串流不再倒蓋最新收盤價。",
+            "<strong>結算日自動排除已結算期貨契約</strong>：過濾結算日台北時間 <code>13:30</code> 後仍殘留在 Shioaji 合約清單中的到期月份，確保夜盤即時切換為次一有效近月。"
+        ]
+    },
+    {
         version: "v6.2.2", date: "2026-12-16",
         items: [
             "<strong>修復即時報價橋接器 Token 過期斷線與備援死鎖</strong>：修正 Shioaji 訂閱／快照遇到 401 過期或 Solace 斷線時未觸發重連、且鎖死 Finnhub / Yahoo / 期交所 MIS 備援引擎的問題；改為自動依健康狀態降級接管，並於每日換盤（<code>08:35</code>、<code>14:50</code>）與最長 12 小時例行重登，同步解決期貨結算日換月與跨日參考價刷新。",

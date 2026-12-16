@@ -22,6 +22,7 @@
 """
 
 import argparse
+import html
 import json
 import math
 import os
@@ -56,6 +57,7 @@ else:
     LOG_PATH = Path.home() / 'Library' / 'Logs' / 'mywallet-quote-bridge.log'
 
 KEYRING_BOT_SERVICE = 'mywallet-billbot-firebase'
+KEYRING_TG_SERVICE = 'mywallet-telegram'
 TASK_NAME = 'MyWallet-QuoteBridge'
 PYTHON_WIN_PATH = r'C:\Users\chicken\AppData\Local\Programs\Python\Python313\python.exe'
 PYTHONW_WIN_PATH = r'C:\Users\chicken\AppData\Local\Programs\Python\Python313\pythonw.exe'
@@ -79,6 +81,9 @@ LOCAL_SPREAD_PATH = LOG_PATH.parent / 'live_futures_spread.json'
 _SYMBOL_RE = re.compile(r'^([A-Z]{3})([A-L])(\d)-([FM])$')
 _FUT_CONTRACT_RE = re.compile(r'^[A-Z]{3}[A-L]\d$')
 SHIOAJI_MAX_SESSION_SEC = 12 * 3600
+SHIOAJI_ALERT_CONSECUTIVE_FAILS = 3
+SHIOAJI_ALERT_STALE_SEC = 180.0
+SHIOAJI_ALERT_COOLDOWN_SEC = 3600.0
 
 
 def log(msg, level='INFO'):
@@ -773,12 +778,30 @@ class QuoteBuffer:
         self._last_values = {}
         self._sources = {'tw': 'idle', 'us': 'idle', 'futures': 'idle'}
         self._sources_dirty = True
+        self._shioaji_status = {'status': 'idle', 'updatedAt': 0}
+        self._shioaji_status_dirty = False
 
     def set_source_status(self, market, status):
         with self._lock:
             if self._sources.get(market) != status:
                 self._sources[market] = status
                 self._sources_dirty = True
+
+    def set_shioaji_status(self, status_dict):
+        if not isinstance(status_dict, dict):
+            return
+        next_s = {
+            'status': str(status_dict.get('status') or 'idle'),
+            'updatedAt': int(status_dict.get('updatedAt') or time.time() * 1000),
+        }
+        if status_dict.get('error'):
+            next_s['error'] = str(status_dict['error'])[:160]
+        with self._lock:
+            prev = self._shioaji_status
+            if prev.get('status') == next_s['status'] and prev.get('error') == next_s.get('error'):
+                return
+            self._shioaji_status = next_s
+            self._shioaji_status_dirty = True
 
     def update_tw(self, symbol, p, pc=None, ts=None):
         clean = normalize_tw_symbol(symbol)
@@ -847,15 +870,90 @@ class QuoteBuffer:
 
     def pop_patch(self, force_heartbeat=False, now_ms=None):
         with self._lock:
-            if not self._dirty and not self._sources_dirty and not force_heartbeat:
+            if not self._dirty and not self._sources_dirty and not self._shioaji_status_dirty and not force_heartbeat:
                 return None
             patch = dict(self._dirty)
             self._dirty.clear()
             if self._sources_dirty:
                 patch['sources'] = dict(self._sources)
                 self._sources_dirty = False
+            if self._shioaji_status_dirty:
+                patch['shioaji'] = dict(self._shioaji_status)
+                self._shioaji_status_dirty = False
             patch['heartbeatAt'] = int(now_ms or time.time() * 1000)
             return patch
+
+
+class ShioajiHealthTracker:
+    """追蹤 Shioaji 連線與盤中跳動健康度，管理告警防抖與恢復通知。"""
+
+    def __init__(
+        self,
+        fail_threshold=SHIOAJI_ALERT_CONSECUTIVE_FAILS,
+        stale_alert_sec=SHIOAJI_ALERT_STALE_SEC,
+        cooldown_sec=SHIOAJI_ALERT_COOLDOWN_SEC,
+    ):
+        self.fail_threshold = fail_threshold
+        self.stale_alert_sec = stale_alert_sec
+        self.cooldown_sec = cooldown_sec
+        self.state = 'idle'
+        self.consecutive_errors = 0
+        self.degraded_since = None
+        self.last_error = ''
+        self.alert_active = False
+        self.last_alert_at = 0.0
+
+    def record_error(self, err_msg, now):
+        self.consecutive_errors += 1
+        self.last_error = str(err_msg or '').strip()[:160]
+        self.state = 'error' if self.consecutive_errors >= self.fail_threshold else 'reconnecting'
+        if self.consecutive_errors >= self.fail_threshold and (
+            not self.alert_active or (now - self.last_alert_at) >= self.cooldown_sec
+        ):
+            self.alert_active = True
+            self.last_alert_at = now
+            return ('alert', f"Shioaji 連續連線／串流失敗 {self.consecutive_errors} 次：{self.last_error}")
+        return None
+
+    def record_active_stale(self, markets_desc, now):
+        if self.degraded_since is None:
+            self.degraded_since = now
+        elapsed = now - self.degraded_since
+        if elapsed < self.stale_alert_sec:
+            return None
+        self.state = 'degraded'
+        self.last_error = f"{markets_desc} 超過 {int(elapsed)} 秒無即時跳動"
+        if not self.alert_active or (now - self.last_alert_at) >= self.cooldown_sec:
+            self.alert_active = True
+            self.last_alert_at = now
+            return ('alert', self.last_error)
+        return None
+
+    def record_healthy(self, now):
+        was_alert = self.alert_active
+        self.consecutive_errors = 0
+        self.degraded_since = None
+        self.last_error = ''
+        self.state = 'ok'
+        if was_alert:
+            self.alert_active = False
+            return ('recovered', '永豐 Shioaji 行情連線已恢復正常')
+        return None
+
+    def record_idle(self):
+        self.consecutive_errors = 0
+        self.degraded_since = None
+        self.last_error = ''
+        self.state = 'idle'
+
+    def snapshot_dict(self, now_ms=None):
+        out = {
+            'status': self.state,
+            'updatedAt': int(now_ms if now_ms is not None else time.time() * 1000),
+        }
+        if self.last_error and self.state in ('reconnecting', 'degraded', 'error'):
+            out['error'] = self.last_error
+        return out
 
 
 # --- 設定、認證與 HTTP 工具 -----------------------------------------------
@@ -879,6 +977,8 @@ def load_settings():
         'finnhub_api_key': sec_cfg.get('finnhub_api_key', '').strip(),
         'shioaji_futures': bool(sec_cfg.get('shioaji_futures', False)),
         'bot_password': sec_cfg.get('bot_password', '').strip(),
+        'telegram_bot_token': sec_cfg.get('telegram_bot_token', '').strip(),
+        'telegram_chat_id': sec_cfg.get('telegram_chat_id', '').strip(),
     }
     for k in ('owner_uid', 'bot_email', 'firebase_api_key', 'database_url'):
         if not cfg[k]:
@@ -899,6 +999,46 @@ def get_bot_password(cfg):
     raise RuntimeError(
         f"無法取得 {cfg['bot_email']} 密碼（Windows 認證管理員未回傳且 quote_secrets.json 未設 bot_password）"
     )
+
+
+def get_telegram_creds(cfg):
+    token = (cfg or {}).get('telegram_bot_token') or ''
+    chat_id = (cfg or {}).get('telegram_chat_id') or ''
+    if token and chat_id:
+        return token, chat_id
+    try:
+        import keyring
+        token = token or (keyring.get_password(KEYRING_TG_SERVICE, 'bot_token') or '')
+        chat_id = chat_id or (
+            keyring.get_password(KEYRING_TG_SERVICE, 'chat_id')
+            or keyring.get_password(KEYRING_TG_SERVICE, 'bill_chat_id')
+            or ''
+        )
+    except Exception:
+        pass
+    return (token, chat_id) if (token and chat_id) else (None, None)
+
+
+def send_telegram_alert(cfg, text):
+    token, chat_id = get_telegram_creds(cfg)
+    if not token or not chat_id:
+        return False
+    try:
+        _http_json(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            method='POST',
+            body={
+                'chat_id': chat_id,
+                'text': text,
+                'parse_mode': 'HTML',
+                'disable_web_page_preview': True,
+            },
+            timeout=10,
+        )
+        return True
+    except Exception as e:
+        log(f"Telegram 告警推播失敗：{e}", 'WARN')
+        return False
 
 
 def _http_json(url, method='GET', body=None, headers=None, timeout=15):
@@ -981,6 +1121,7 @@ class QuoteBridge:
         self.rtdb = FirebaseRtdbClient(cfg)
         self.buf = QuoteBuffer()
         self.spread_store = LocalSpreadStore()
+        self.shioaji_health = ShioajiHealthTracker()
         self.stop_event = threading.Event()
         self._subs_lock = threading.Lock()
         self._subs = {'tw': [], 'us': [], 'futures': []}
@@ -1244,6 +1385,8 @@ class QuoteBridge:
                 self.buf.set_source_status('tw', 'idle')
                 if not self.cfg['finnhub_api_key']:
                     self.buf.set_source_status('us', 'idle')
+                self.shioaji_health.record_idle()
+                self.buf.set_shioaji_status(self.shioaji_health.snapshot_dict(time.time() * 1000))
                 self.stop_event.wait(15)
                 continue
 
@@ -1415,10 +1558,44 @@ class QuoteBridge:
                 elif not fut_subs_rtdb:
                     self.buf.set_source_status('futures', 'idle')
 
+                # 檢查開盤中必跳動市場（台股／美股正規盤／期貨日夜盤；刻意排除美股盤外低流動性時段）
+                stale_markets = []
+                if tw_active and sub_tw and not tw_healthy:
+                    stale_markets.append('台股')
+                if us_active and us_mode == 'regular' and sub_us and not us_healthy:
+                    stale_markets.append('美股正規盤')
+                if fut_active and sub_fut and not fut_healthy:
+                    stale_markets.append('期貨')
+
+                if stale_markets:
+                    evt = self.shioaji_health.record_active_stale('、'.join(stale_markets), now_ts)
+                    if evt and evt[0] == 'alert':
+                        msg = (
+                            f"⚠️ <b>Mywallet 永豐 Shioaji 行情異常</b>\n"
+                            f"{html.escape(evt[1])}\n"
+                            f"美股／期貨已自動降級備援，請檢查 Windows PC 或永豐 API 狀態。"
+                        )
+                        send_telegram_alert(self.cfg, msg)
+                else:
+                    evt = self.shioaji_health.record_healthy(now_ts)
+                    if evt and evt[0] == 'recovered':
+                        send_telegram_alert(self.cfg, f"✅ <b>Mywallet</b>：{html.escape(evt[1])}")
+
+                self.buf.set_shioaji_status(self.shioaji_health.snapshot_dict(now_ts * 1000))
                 self.stop_event.wait(10)
             except Exception as e:
                 log(f"Shioaji 統一串流異常，15 秒後重連：{e}", 'WARN')
                 self.buf.set_source_status('tw', 'error')
+                now_err = time.time()
+                evt = self.shioaji_health.record_error(str(e), now_err)
+                self.buf.set_shioaji_status(self.shioaji_health.snapshot_dict(now_err * 1000))
+                if evt and evt[0] == 'alert':
+                    msg = (
+                        f"⚠️ <b>Mywallet 永豐 Shioaji 斷線告警</b>\n"
+                        f"{html.escape(evt[1])}\n"
+                        f"美股／期貨已自動切換備援，台股將待恢復連線後補齊。"
+                    )
+                    send_telegram_alert(self.cfg, msg)
                 safe_logout()
                 self.stop_event.wait(15)
 
@@ -1637,6 +1814,8 @@ class QuoteBridge:
         ]
         for t in threads:
             t.start()
+        tg_tok, tg_cid = get_telegram_creds(self.cfg)
+        log(f"Telegram 故障告警：{'已就緒' if (tg_tok and tg_cid) else '未設定'}")
         log('報價橋接器啟動完成' + ('（--force-live 測試模式）' if self.force_live else ''))
         try:
             while not self.stop_event.is_set():

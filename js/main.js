@@ -325,11 +325,21 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         return '正在連線 Firebase RTDB…（若持續為藍燈，請開啟 F12 Console 查看錯誤或確認目前網路是否阻擋）｜點擊關閉';
                     }
                     const status = liveBridgeStatus.value;
-                    const labelMap = { live: '即時串流中', idle: '在線待命（目前休市）', offline: '橋接器離線（心跳逾時）' };
+                    const labelMap = {
+                        live: '即時串流中',
+                        degraded: '降級備援中（永豐 Shioaji 異常）',
+                        error: '即時報價來源異常',
+                        idle: '在線待命（目前休市）',
+                        offline: '橋接器離線（心跳逾時）'
+                    };
                     const sources = d.sources || {};
                     const srcText = `台股:${sources.tw || 'off'} / 美股:${sources.us || 'off'} / 期貨:${sources.futures || 'off'}`;
+                    const sj = d.shioaji || {};
+                    const sjText = (sj.status && !['ok', 'idle'].includes(sj.status))
+                        ? `｜永豐:${sj.status}${sj.error ? `(${sj.error})` : ''}`
+                        : '';
                     const hbTime = d.heartbeatAt ? new Date(d.heartbeatAt).toLocaleTimeString('zh-TW', { hour12: false }) : '--';
-                    return `${labelMap[status] || status}（${srcText}，心跳 ${hbTime}）｜點擊關閉`;
+                    return `${labelMap[status] || status}（${srcText}${sjText}，心跳 ${hbTime}）｜點擊關閉`;
                 });
                 let _initialChartTimer = null;
                 let _initialStocksReady = false, _initialCashReady = false;

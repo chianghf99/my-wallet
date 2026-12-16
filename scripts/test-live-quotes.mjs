@@ -151,6 +151,30 @@ check('橋接器健康：無資料 → offline',
     classifyBridgeHealth(null, 1700000000000),
     'offline'
 );
+check('橋接器健康：有備援 live 但來源有 error → degraded',
+    classifyBridgeHealth({
+        heartbeatAt: 1700000000000,
+        sources: { tw: 'error', us: 'live', futures: 'live' },
+        shioaji: { status: 'error', error: '401 expired' }
+    }, 1700000030000),
+    'degraded'
+);
+check('橋接器健康：全部 live 但 shioaji 處於 degraded → degraded',
+    classifyBridgeHealth({
+        heartbeatAt: 1700000000000,
+        sources: { tw: 'idle', us: 'live', futures: 'live' },
+        shioaji: { status: 'degraded', error: '無即時跳動' }
+    }, 1700000030000),
+    'degraded'
+);
+check('橋接器健康：無 live 且有 error 或 shioaji error → error',
+    classifyBridgeHealth({
+        heartbeatAt: 1700000000000,
+        sources: { tw: 'error', us: 'idle', futures: 'idle' },
+        shioaji: { status: 'error', error: '401 expired' }
+    }, 1700000030000),
+    'error'
+);
 
 // --- priceUpdatedAt 防倒蓋：RTDB 過期報價不得覆蓋較新的 Firestore 手動更新 ---
 check('台股：RTDB ts 早於 priceUpdatedAt 時忽略（回傳 null）',

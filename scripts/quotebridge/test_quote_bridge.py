@@ -568,6 +568,51 @@ class QuoteBridgePureTests(unittest.TestCase):
         self.assertTrue(qb.is_shioaji_stream_healthy(True, 100.0, 200.0, 300.0, stale_sec=120.0))
         self.assertFalse(qb.is_shioaji_stream_healthy(True, 100.0, 200.0, 330.0, stale_sec=120.0))
 
+    def test_shioaji_health_tracker_alerts_cooldown_and_recovery(self):
+        tracker = qb.ShioajiHealthTracker(fail_threshold=3, stale_alert_sec=180.0, cooldown_sec=3600.0)
+        self.assertEqual(tracker.snapshot_dict(1000)['status'], 'idle')
+
+        # 前兩次錯誤僅標記 reconnecting，不觸發告警
+        self.assertIsNone(tracker.record_error('timeout 1', 10.0))
+        self.assertEqual(tracker.snapshot_dict(10000)['status'], 'reconnecting')
+        self.assertIsNone(tracker.record_error('timeout 2', 20.0))
+
+        # 連續第 3 次錯誤觸發告警，冷卻期內第 4 次不洗版
+        evt3 = tracker.record_error('401 expired', 30.0)
+        self.assertEqual(evt3[0], 'alert')
+        self.assertIn('401 expired', evt3[1])
+        self.assertEqual(tracker.snapshot_dict(30000)['status'], 'error')
+        self.assertIsNone(tracker.record_error('401 expired', 120.0))
+
+        # 超過冷卻期（3600s）才再次提醒
+        evt_cd = tracker.record_error('still failing', 3640.0)
+        self.assertEqual(evt_cd[0], 'alert')
+
+        # 恢復健康時發送 recovered 並清除 error
+        rec = tracker.record_healthy(3700.0)
+        self.assertEqual(rec[0], 'recovered')
+        self.assertEqual(tracker.snapshot_dict(3700000), {'status': 'ok', 'updatedAt': 3700000})
+        self.assertIsNone(tracker.record_healthy(3710.0))
+
+        # 盤中靜默滿 180 秒觸發 degraded 告警，休市 record_idle() 清除計時
+        self.assertIsNone(tracker.record_active_stale('台股', 5000.0))
+        self.assertIsNone(tracker.record_active_stale('台股', 5150.0))
+        evt_stale = tracker.record_active_stale('台股', 5185.0)
+        self.assertEqual(evt_stale[0], 'alert')
+        self.assertEqual(tracker.snapshot_dict(5185000)['status'], 'degraded')
+
+        tracker.record_idle()
+        self.assertEqual(tracker.snapshot_dict(5200000)['status'], 'idle')
+
+        # QuoteBuffer 亦應正確夾帶並去重 shioaji 狀態
+        buf = qb.QuoteBuffer()
+        buf.pop_patch(now_ms=100)
+        buf.set_shioaji_status({'status': 'error', 'error': '401', 'updatedAt': 200})
+        p = buf.pop_patch(force_heartbeat=False, now_ms=300)
+        self.assertEqual(p['shioaji'], {'status': 'error', 'error': '401', 'updatedAt': 200})
+        buf.set_shioaji_status({'status': 'error', 'error': '401', 'updatedAt': 400})
+        self.assertIsNone(buf.pop_patch(force_heartbeat=False, now_ms=500))
+
 
 if __name__ == '__main__':
     unittest.main()

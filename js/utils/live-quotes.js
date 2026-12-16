@@ -162,7 +162,12 @@ export const resolveLiveFuturesUpdate = (pos, liveData) => {
 
 /**
  * 判斷 Windows 報價橋接器的在線健康狀態。
- * 回傳：'live'（有市場正在串流）| 'idle'（在線、目前全部休市待命）| 'offline'（心跳逾時或無資料）
+ * 回傳：
+ *   - 'live'：正常串流中
+ *   - 'degraded'：有備援在串流，但 Shioaji 或部分來源異常
+ *   - 'error'：來源異常（無其他 live 備援）
+ *   - 'idle'：在線、目前全部休市待命
+ *   - 'offline'：心跳逾時或無資料
  */
 export const classifyBridgeHealth = (liveData, nowMs = Date.now(), maxStaleMs = 90000) => {
     if (!liveData || !liveData.heartbeatAt) return 'offline';
@@ -170,6 +175,13 @@ export const classifyBridgeHealth = (liveData, nowMs = Date.now(), maxStaleMs = 
     if (!Number.isFinite(hb) || nowMs - hb > maxStaleMs) return 'offline';
 
     const sources = liveData.sources || {};
-    const hasLiveSource = Object.values(sources).some((status) => status === 'live');
+    const statuses = Object.values(sources);
+    const hasLiveSource = statuses.some((status) => status === 'live');
+    const hasErrorSource = statuses.some((status) => status === 'error');
+    const sjStatus = liveData.shioaji && liveData.shioaji.status;
+    const sjBad = sjStatus === 'error' || sjStatus === 'degraded';
+
+    if ((hasErrorSource || sjBad) && hasLiveSource) return 'degraded';
+    if (hasErrorSource || sjStatus === 'error') return 'error';
     return hasLiveSource ? 'live' : 'idle';
 };

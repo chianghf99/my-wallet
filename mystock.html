@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.2.2</title>
+    <title>我的投資組合 | Portfolio v6.2.3</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -479,13 +479,21 @@
                             <!-- v6.2.0: 即時報價開關（Firebase RTDB 串流：只更新畫面不寫 Firestore） -->
                             <button @click="toggleLiveQuotes()"
                                 class="flex items-center gap-1.5 px-2 sm:px-2.5 py-2 text-xs sm:text-sm font-medium rounded-md border transition-all"
-                                :class="liveQuotesEnabled
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700 dark:hover:bg-emerald-900/60'
-                                    : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'"
+                                :class="!liveQuotesEnabled
+                                    ? 'bg-white text-gray-600 border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
+                                    : liveBridgeStatus === 'error'
+                                        ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-900/60'
+                                        : liveBridgeStatus === 'degraded'
+                                            ? 'bg-orange-50 text-orange-700 border-orange-300 hover:bg-orange-100 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-700 dark:hover:bg-orange-900/60'
+                                            : 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700 dark:hover:bg-emerald-900/60'"
                                 :title="liveStatusTooltip">
                                 <span v-if="liveBridgeStatus === 'live'" class="relative flex h-2 w-2">
                                     <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                                     <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                                </span>
+                                <span v-else-if="liveBridgeStatus === 'degraded'" class="relative flex h-2 w-2">
+                                    <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
+                                    <span class="relative inline-flex rounded-full h-2 w-2 bg-orange-500"></span>
                                 </span>
                                 <span v-else-if="liveBridgeStatus === 'idle'" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
                                 <span v-else-if="liveBridgeStatus === 'connecting'" class="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>

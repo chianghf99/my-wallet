@@ -7,7 +7,7 @@
 
 import sys
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -124,6 +124,41 @@ class QuoteBridgePureTests(unittest.TestCase):
         ]
         picked = qb.select_shioaji_futures_contracts(raw, limit=2)
         self.assertEqual([c.code for c in picked], ['MXFL6', 'MXFA7'])
+
+    def test_select_shioaji_futures_contracts_skips_settled_on_delivery_day(self):
+        class FakeContract:
+            def __init__(self, code, dm, dd=None):
+                self.code = code
+                self.delivery_month = dm
+                self.delivery_date = dd
+
+        contracts = [
+            FakeContract('MXFL6', '202612', date(2026, 12, 16)),
+            FakeContract('MXFA7', '202701', date(2027, 1, 20)),
+            FakeContract('MXFB7', '202702', '2027/02/17'),
+        ]
+        # 結算日 13:25 仍保留 202612 為近月
+        before_settle = qb.select_shioaji_futures_contracts(
+            contracts, limit=2, now_tp=datetime(2026, 12, 16, 13, 25, tzinfo=TZ_TP)
+        )
+        self.assertEqual([c.code for c in before_settle], ['MXFL6', 'MXFA7'])
+
+        # 結算日 13:30 起排除已結算的 MXFL6（含字串日期格式相容）
+        contracts_str = [
+            FakeContract('MXFL6', '202612', '2026/12/16'),
+            FakeContract('MXFA7', '202701', date(2027, 1, 20)),
+            FakeContract('MXFB7', '202702', date(2027, 2, 17)),
+        ]
+        at_settle = qb.select_shioaji_futures_contracts(
+            contracts_str, limit=2, now_tp=datetime(2026, 12, 16, 13, 30, tzinfo=TZ_TP)
+        )
+        self.assertEqual([c.code for c in at_settle], ['MXFA7', 'MXFB7'])
+
+        # 結算日夜盤 15:00 亦排除 202612
+        night_settle = qb.select_shioaji_futures_contracts(
+            contracts, limit=2, now_tp=datetime(2026, 12, 16, 15, 0, tzinfo=TZ_TP)
+        )
+        self.assertEqual([c.code for c in night_settle], ['MXFA7', 'MXFB7'])
 
     def test_apply_shioaji_us_tick_dual_track(self):
         class FakeSession:

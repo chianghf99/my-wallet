@@ -34,7 +34,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -251,13 +251,38 @@ def extract_tick_arg(*args):
     return args[-1] if args else None
 
 
-def select_shioaji_futures_contracts(contracts, limit=2):
-    """過濾出具體月份期貨契約（排除 MXFR1/MXFR2 連續別名與週契約），依交割月排序。"""
+def _parse_delivery_date(raw):
+    """解析 Shioaji 合約 delivery_date 為 datetime.date，無法解析回傳 None。"""
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    s = str(raw).strip()
+    if not s:
+        return None
+    for fmt in ('%Y-%m-%d', '%Y/%m/%d'):
+        try:
+            return datetime.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def select_shioaji_futures_contracts(contracts, limit=2, now_tp=None):
+    """過濾出有效且未結算的具體月份期貨契約（排除 MXFR1/MXFR2、週契約及結算日 13:30 後過期契約），依交割月排序。"""
+    dt = now_tp or datetime.now(TZ_TAIPEI)
+    today = dt.date()
+    hhmm = dt.hour * 100 + dt.minute
     by_month = {}
     for c in contracts or []:
         code = str(getattr(c, 'code', '') or '').strip().upper()
         dm = str(getattr(c, 'delivery_month', '') or '').strip()
         if not _FUT_CONTRACT_RE.match(code) or not dm:
+            continue
+        dd = _parse_delivery_date(getattr(c, 'delivery_date', None))
+        if dd is not None and (dd < today or (dd == today and hhmm >= 1330)):
             continue
         if dm not in by_month:
             by_month[dm] = c

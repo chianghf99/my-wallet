@@ -640,6 +640,27 @@ class QuoteBridgePureTests(unittest.TestCase):
             self.assertEqual(qb.get_telegram_creds({}), ('IRIS_TOK', '-100sys'))
             self.assertEqual(qb.get_telegram_target_label({}), 'iris_bot_token → 系統通知頻道')
 
+    def test_strict_trading_hours_exclude_preopen_closing_auction_and_buffers(self):
+        # 台股：試撮 08:55/09:00 與尾盤集合競價/收盤緩衝 13:25/13:34 皆不告警；09:02~13:24 才告警
+        for hh, mm in ((8, 55), (9, 0), (13, 25), (13, 34)):
+            self.assertFalse(qb.is_tw_stock_strict_hours(datetime(2026, 12, 17, hh, mm, tzinfo=TZ_TP)))
+        for hh, mm in ((9, 2), (10, 30), (13, 24)):
+            self.assertTrue(qb.is_tw_stock_strict_hours(datetime(2026, 12, 17, hh, mm, tzinfo=TZ_TP)))
+
+        # 期貨：前後緩衝 08:44、13:45、13:50、14:58、05:02 為 False；連續撮合為 True（含週六清晨 04:58）
+        for hh, mm in ((8, 44), (13, 45), (13, 50), (14, 58), (5, 2)):
+            self.assertFalse(qb.is_futures_strict_hours(datetime(2026, 12, 17, hh, mm, tzinfo=TZ_TP)))
+        for hh, mm in ((8, 47), (13, 43), (15, 2)):
+            self.assertTrue(qb.is_futures_strict_hours(datetime(2026, 12, 17, hh, mm, tzinfo=TZ_TP)))
+        self.assertTrue(qb.is_futures_strict_hours(datetime(2026, 12, 19, 4, 58, tzinfo=TZ_TP)))
+        self.assertFalse(qb.is_futures_strict_hours(datetime(2026, 12, 19, 5, 2, tzinfo=TZ_TP)))
+
+        # 美股正規盤（ET）：開收盤緩衝 09:25/09:30/16:00/16:05 為 False；09:32~15:58 為 True
+        for hh, mm in ((9, 25), (9, 30), (16, 0), (16, 5)):
+            self.assertFalse(qb.is_us_regular_strict_hours(datetime(2026, 12, 17, hh, mm, tzinfo=TZ_ET)))
+        for hh, mm in ((9, 32), (12, 0), (15, 58)):
+            self.assertTrue(qb.is_us_regular_strict_hours(datetime(2026, 12, 17, hh, mm, tzinfo=TZ_ET)))
+
 
 if __name__ == '__main__':
     unittest.main()

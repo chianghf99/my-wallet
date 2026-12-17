@@ -113,12 +113,21 @@ def normalize_tw_symbol(symbol):
 
 
 def is_tw_stock_hours(now_tp=None):
-    """台北時間週一～週五 08:50～13:35（含試撮與收盤結算緩衝）。"""
+    """台北時間週一～週五 08:50～13:35（含試撮與收盤結算緩衝，供訂閱與快照切換）。"""
     dt = now_tp or datetime.now(TZ_TAIPEI)
     if dt.weekday() >= 5:
         return False
     hhmm = dt.hour * 100 + dt.minute
     return 850 <= hhmm <= 1335
+
+
+def is_tw_stock_strict_hours(now_tp=None):
+    """台股連續撮合監控時段（09:02～13:24，避開試撮與尾盤 5 分鐘集合競價）。"""
+    dt = now_tp or datetime.now(TZ_TAIPEI)
+    if dt.weekday() >= 5:
+        return False
+    hhmm = dt.hour * 100 + dt.minute
+    return 902 <= hhmm <= 1324
 
 
 def get_futures_session_mode(now_tp=None):
@@ -135,6 +144,21 @@ def get_futures_session_mode(now_tp=None):
     if 1 <= wd <= 5 and hhmm <= 505:
         return 'night'
     return None
+
+
+def is_futures_strict_hours(now_tp=None):
+    """期貨連續撮合監控時段（日盤 08:47～13:43、夜盤 15:02～次日04:58）。"""
+    dt = now_tp or datetime.now(TZ_TAIPEI)
+    wd = dt.weekday()
+    hhmm = dt.hour * 100 + dt.minute
+
+    if wd < 5 and 847 <= hhmm <= 1343:
+        return True
+    if wd < 5 and hhmm >= 1502:
+        return True
+    if 1 <= wd <= 5 and hhmm <= 458:
+        return True
+    return False
 
 
 def get_us_session_mode(now_et=None):
@@ -156,6 +180,15 @@ def get_us_session_mode(now_et=None):
     if wd < 4 and 2000 < hhmm < 2055:
         return 'closed'
     return 'extended'
+
+
+def is_us_regular_strict_hours(now_et=None):
+    """美股正規盤連續撮合監控時段（美東週一～週五 09:32～15:58，排除開收盤前後緩衝）。"""
+    dt = now_et or datetime.now(TZ_ET)
+    if dt.weekday() >= 5:
+        return False
+    hhmm = dt.hour * 100 + dt.minute
+    return 932 <= hhmm <= 1558
 
 
 def parse_yahoo_chart_payload(payload):
@@ -1125,9 +1158,16 @@ class FirebaseRtdbClient:
     def patch_live_quotes(self, patch):
         if not patch:
             return
-        token = self.ensure_token()
-        url = f"{self.cfg['database_url']}/liveQuotes/{self.cfg['owner_uid']}.json?auth={urllib.parse.quote(token)}"
-        _http_json(url, method='PATCH', body=patch, timeout=10)
+        for attempt in range(2):
+            try:
+                token = self.ensure_token()
+                url = f"{self.cfg['database_url']}/liveQuotes/{self.cfg['owner_uid']}.json?auth={urllib.parse.quote(token)}"
+                _http_json(url, method='PATCH', body=patch, timeout=10)
+                return
+            except (urllib.error.URLError, OSError):
+                if attempt >= 1:
+                    raise
+                time.sleep(0.5)
 
 
 # --- 各市場獨立引擎 -------------------------------------------------------
@@ -1154,6 +1194,9 @@ class QuoteBridge:
         self._shioaji_tw_sub_at = 0.0
         self._shioaji_us_sub_at = 0.0
         self._shioaji_fut_sub_at = 0.0
+        self._saw_shioaji_tw_live_tick = False
+        self._saw_shioaji_us_live_tick = False
+        self._saw_shioaji_fut_live_tick = False
         self._last_finnhub_us_tick_at = 0.0
 
     def get_subs(self):
@@ -1236,14 +1279,17 @@ class QuoteBridge:
                 self._tw_prev_close.clear()
                 self._shioaji_tw_sub_at = 0.0
                 self._last_shioaji_tw_tick_at = 0.0
+                self._saw_shioaji_tw_live_tick = False
             elif kind == 'us':
                 self._us_prev_close.clear()
                 self._shioaji_us_sub_at = 0.0
                 self._last_shioaji_us_tick_at = 0.0
+                self._saw_shioaji_us_live_tick = False
             elif kind == 'fut':
                 self._fut_prev_close.clear()
                 self._shioaji_fut_sub_at = 0.0
                 self._last_shioaji_fut_tick_at = 0.0
+                self._saw_shioaji_fut_live_tick = False
 
         def _mark_sub_started(kind):
             now_t = time.time()
@@ -1434,6 +1480,7 @@ class QuoteBridge:
                             apply_shioaji_tw_tick(self.buf, tick, self._tw_prev_close)
                             if tick is not None and not getattr(tick, 'simtrade', 0):
                                 self._last_shioaji_tw_tick_at = time.time()
+                                self._saw_shioaji_tw_live_tick = True
                         except Exception as e:
                             log(f"on_tw_tick 處理異常：{e}", 'WARN')
 
@@ -1444,6 +1491,8 @@ class QuoteBridge:
                             apply_shioaji_us_tick(self.buf, tick, self._us_prev_close)
                             if tick is not None:
                                 self._last_shioaji_us_tick_at = time.time()
+                                if not _is_us_extended_session(getattr(tick, 'session', None)):
+                                    self._saw_shioaji_us_live_tick = True
                         except Exception as e:
                             log(f"on_us_tick 處理異常：{e}", 'WARN')
 
@@ -1459,6 +1508,7 @@ class QuoteBridge:
                                 )
                             if tick is not None and not getattr(tick, 'simtrade', 0):
                                 self._last_shioaji_fut_tick_at = time.time()
+                                self._saw_shioaji_fut_live_tick = True
                         except Exception as e:
                             log(f"on_fop_tick 處理異常：{e}", 'WARN')
 
@@ -1488,8 +1538,10 @@ class QuoteBridge:
                             log(f"台股盤外單次收盤快照同步完成：{synced_tw} 檔")
                 now_ts = time.time()
                 tw_healthy = is_shioaji_stream_healthy(bool(sub_tw), self._shioaji_tw_sub_at, self._last_shioaji_tw_tick_at, now_ts)
+                tw_strict = (not self.force_live) and is_tw_stock_strict_hours()
                 if tw_active and sub_tw:
-                    self.buf.set_source_status('tw', 'live' if tw_healthy else 'error')
+                    tw_stale_bad = tw_strict and self._saw_shioaji_tw_live_tick and not tw_healthy
+                    self.buf.set_source_status('tw', 'error' if tw_stale_bad else 'live')
                 else:
                     self.buf.set_source_status('tw', 'idle')
 
@@ -1576,13 +1628,17 @@ class QuoteBridge:
                 elif not fut_subs_rtdb:
                     self.buf.set_source_status('futures', 'idle')
 
-                # 檢查開盤中必跳動市場（台股／美股正規盤／期貨日夜盤；刻意排除美股盤外低流動性時段）
+                # 僅在真實連續撮合時段且本盤段曾見過真實成交 tick 時，才監控靜默異常（排除試撮、尾盤集合競價、收盤緩衝與休市假日）
+                tw_strict = (not self.force_live) and is_tw_stock_strict_hours()
+                us_reg_strict = (not self.force_live) and is_us_regular_strict_hours()
+                fut_strict = (not self.force_live) and is_futures_strict_hours()
+
                 stale_markets = []
-                if tw_active and sub_tw and not tw_healthy:
+                if tw_active and sub_tw and tw_strict and self._saw_shioaji_tw_live_tick and not tw_healthy:
                     stale_markets.append('台股')
-                if us_active and us_mode == 'regular' and sub_us and not us_healthy:
+                if us_active and us_mode == 'regular' and us_reg_strict and sub_us and self._saw_shioaji_us_live_tick and not us_healthy:
                     stale_markets.append('美股正規盤')
-                if fut_active and sub_fut and not fut_healthy:
+                if fut_active and fut_strict and sub_fut and self._saw_shioaji_fut_live_tick and not fut_healthy:
                     stale_markets.append('期貨')
 
                 if stale_markets:
@@ -1619,15 +1675,27 @@ class QuoteBridge:
 
         safe_logout()
 
+    def _is_us_shioaji_standing(self, now_ts):
+        us_strict = self.force_live or is_us_regular_strict_hours()
+        shioaji_ok = is_shioaji_stream_healthy(
+            self._shioaji_us_live, self._shioaji_us_sub_at, self._last_shioaji_us_tick_at, now_ts
+        )
+        return self._shioaji_us_live and (not us_strict or shioaji_ok)
+
+    def _is_futures_shioaji_standing(self, now_ts):
+        fut_strict = self.force_live or is_futures_strict_hours()
+        fut_ok = is_shioaji_stream_healthy(
+            self._shioaji_fut_live, self._shioaji_fut_sub_at, self._last_shioaji_fut_tick_at, now_ts
+        )
+        return self._shioaji_fut_live and (not fut_strict or fut_ok)
+
     def _us_finnhub_loop(self):
         if not self.cfg['finnhub_api_key']:
             return
 
         import websocket
         while not self.stop_event.is_set():
-            if is_shioaji_stream_healthy(
-                self._shioaji_us_live, self._shioaji_us_sub_at, self._last_shioaji_us_tick_at, time.time()
-            ):
+            if self._is_us_shioaji_standing(time.time()):
                 self.stop_event.wait(15)
                 continue
             mode = 'regular' if self.force_live else get_us_session_mode()
@@ -1671,9 +1739,7 @@ class QuoteBridge:
             wst.start()
 
             while wst.is_alive() and not self.stop_event.is_set():
-                shioaji_ok = is_shioaji_stream_healthy(
-                    self._shioaji_us_live, self._shioaji_us_sub_at, self._last_shioaji_us_tick_at, time.time()
-                )
+                shioaji_ok = self._is_us_shioaji_standing(time.time())
                 if shioaji_ok or (not self.force_live and get_us_session_mode() != 'regular'):
                     ws.close()
                     break
@@ -1697,12 +1763,9 @@ class QuoteBridge:
                 self.stop_event.wait(5)
 
     def _is_us_primary_fresh(self, mode, now_ts):
-        shioaji_healthy = is_shioaji_stream_healthy(
-            self._shioaji_us_live, self._shioaji_us_sub_at, self._last_shioaji_us_tick_at, now_ts
-        )
         if mode == 'regular':
             finnhub_healthy = (now_ts - self._last_finnhub_us_tick_at) <= 90
-            return shioaji_healthy or finnhub_healthy
+            return self._is_us_shioaji_standing(now_ts) or finnhub_healthy
         if mode == 'extended':
             return self._shioaji_us_live and (now_ts - self._last_shioaji_us_tick_at) <= 60
         return False
@@ -1751,9 +1814,7 @@ class QuoteBridge:
 
     def _futures_loop(self):
         while not self.stop_event.is_set():
-            if is_shioaji_stream_healthy(
-                self._shioaji_fut_live, self._shioaji_fut_sub_at, self._last_shioaji_fut_tick_at, time.time()
-            ):
+            if self._is_futures_shioaji_standing(time.time()):
                 self.stop_event.wait(10)
                 continue
             session = 'day' if self.force_live else get_futures_session_mode()
@@ -1767,9 +1828,7 @@ class QuoteBridge:
             market_type = '1' if session == 'night' else '0'
             any_ok = False
             for sym in fut_syms:
-                if self.stop_event.is_set() or is_shioaji_stream_healthy(
-                    self._shioaji_fut_live, self._shioaji_fut_sub_at, self._last_shioaji_fut_tick_at, time.time()
-                ):
+                if self.stop_event.is_set() or self._is_futures_shioaji_standing(time.time()):
                     break
                 prod = TAIFEX_PRODUCTS.get(sym)
                 if not prod:
@@ -1815,9 +1874,7 @@ class QuoteBridge:
                     log(f"期交所 MIS 備援 {sym} 失敗：{e}", 'WARN')
                 self.stop_event.wait(0.3)
 
-            if not is_shioaji_stream_healthy(
-                self._shioaji_fut_live, self._shioaji_fut_sub_at, self._last_shioaji_fut_tick_at, time.time()
-            ):
+            if not self._is_futures_shioaji_standing(time.time()):
                 self.buf.set_source_status('futures', 'live' if any_ok else 'idle')
             self.stop_event.wait(5)
 

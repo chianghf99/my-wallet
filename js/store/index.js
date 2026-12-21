@@ -38,7 +38,7 @@ export const exposureTrendRange = ref('3M');   // 1M / 3M / 6M / 1Y / ALL
 export const exposureTrendStats = ref({ count: 0, first: null, last: null, min: null, max: null, avg: null, partial: 0 });
 export const exposureTrendLoading = ref(false);
 export const isDarkMode = ref(localStorage.getItem('darkMode') === 'true');
-export const activeSection = ref('overview');
+export const activeSection = ref('investments');
 export const showChangelog = ref(false);
 export const stockStates = ref({});
 export const sectionLoading = ref(false);
@@ -159,6 +159,10 @@ export const futuresTxEditForm = ref({
 export const investmentsTab = ref('stocks');
 export const performanceTab = ref('realized');
 export const overviewTab = ref('trend');
+// v6.5.0: 期貨分頁內部切換（未平倉與風控 vs 歷史與轉倉成本）與頂部工具列下拉選單
+export const futuresViewTab = ref('positions');
+export const showRefreshMenu = ref(false);
+export const showQuickAddMenu = ref(false);
 
 // --- 基金相關狀態 ---
 export const mutualFundList = ref([]);

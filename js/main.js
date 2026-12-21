@@ -14,7 +14,7 @@ import {
     latestSnapshotDate,
     exposureTrendRange, exposureTrendStats, exposureTrendLoading,
     showFuturesTxEditModal, futuresTxEditForm,
-    investmentsTab, performanceTab, overviewTab,
+    investmentsTab, performanceTab, overviewTab, futuresViewTab, showRefreshMenu, showQuickAddMenu,
     mutualFundList, showMutualFundModal, mutualFundForm
 } from './store/index.js';
 const { createApp, ref, computed, onMounted, watch } = Vue;
@@ -352,6 +352,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             if (activeSection.value === 'overview') {
                                 if (overviewTab.value === 'trend') drawChart();
                                 else if (overviewTab.value === 'pie') drawPieCharts();
+                                else if (overviewTab.value === 'risk') drawExposureTrend();
                             }
                         });
                         _initialStocksReady = false; _initialCashReady = false;
@@ -1058,13 +1059,18 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         setTimeout(() => {
                             if (overviewTab.value === 'trend') drawChart();
                             else if (overviewTab.value === 'pie') drawPieCharts();
+                            else if (overviewTab.value === 'risk') drawExposureTrend();
                         }, 100);
                     }
                     if (activeSection.value === 'performance' && performanceTab.value === 'monthly') {
                         setTimeout(drawMonthlyChart, 100);
                     }
-                
-                    if (activeSection.value === 'cash') setTimeout(drawExposureTrend, 100);
+                });
+
+                watch(showPrivacy, (visible) => {
+                    if (visible && activeSection.value === 'overview' && overviewTab.value === 'risk') {
+                        setTimeout(drawExposureTrend, 100);
+                    }
                 });
 
                 watch(performanceTab, (newTab) => {
@@ -1080,16 +1086,17 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         setTimeout(() => {
                             if (newTab === 'trend') drawChart();
                             else if (newTab === 'pie') drawPieCharts();
+                            else if (newTab === 'risk') drawExposureTrend();
                         }, 100);
                     }
                 });
 
                 watch(activeSection, (newSection) => {
-                    if (newSection === 'cash') setTimeout(drawExposureTrend, 100);
                     if (newSection === 'overview') {
                         setTimeout(() => {
                             if (overviewTab.value === 'trend') drawChart();
                             else if (overviewTab.value === 'pie') drawPieCharts();
+                            else if (overviewTab.value === 'risk') drawExposureTrend();
                         }, 100);
                     }
                     if (newSection === 'performance') {
@@ -1102,6 +1109,11 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         }
                     }
                 });
+
+                const closeToolbarMenus = () => {
+                    showRefreshMenu.value = false;
+                    showQuickAddMenu.value = false;
+                };
 
                 const toggleSection = (s) => {
                     activeSection.value = s;
@@ -4895,7 +4907,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     futuresActionPreview, futuresMergePreview,
                     futuresDuplicateGroups, mergeFuturesGroup, futuresGroupKey,
                     showFuturesTxEditModal, futuresTxEditForm, openFuturesTxEdit, applyTxEditSpread, onTxEditClosePriceInput, futuresTxEditPreview, saveFuturesTxEdit,
-                    investmentsTab, performanceTab, overviewTab,
+                    investmentsTab, performanceTab, overviewTab, futuresViewTab,
+                    showRefreshMenu, showQuickAddMenu, closeToolbarMenus,
                     mutualFundList, showMutualFundModal, mutualFundForm, mutualFundTotalCost, mutualFundTotalValue, mutualFundTotalPnL, openMutualFundModal, saveMutualFund, deleteMutualFund,
                     liveQuotesEnabled, liveBridgeStatus, liveStatusTooltip, liveQuoteFlash, toggleLiveQuotes
                 };

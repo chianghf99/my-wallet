@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.4.0</title>
+    <title>我的投資組合 | Portfolio v6.5.0</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -467,7 +467,8 @@
                 </div>
                 <div
                     class="border-t border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 transition-colors">
-                    <div class="max-w-6xl mx-auto px-4 py-2 flex justify-between items-center">
+                    <div v-if="showRefreshMenu || showQuickAddMenu" @click="closeToolbarMenus" class="fixed inset-0 z-40"></div>
+                    <div class="max-w-6xl mx-auto px-4 py-2 flex justify-between items-center relative z-50">
                         <div class="text-xs text-gray-500 dark:text-gray-400">USD/TWD: {{ exchangeRate.toFixed(2) }}
                             <span v-if="!exchangeRateConfirmed" class="text-amber-600 dark:text-amber-400 font-medium"
                                 title="匯率 API 無法連線且本機/雲端都沒有上次的紀錄，目前使用預設值，今日快照暫停記錄以免污染歷史資料">
@@ -475,6 +476,7 @@
                             </span>
                             <span class="hidden sm:inline"> | 更新: {{ lastUpdated }}</span>
                         </div>
+                        <!-- v6.5.0: 頂部工具列收斂為「即時」、「全部更新 ▾」、「＋ 新增 ▾」三組，解決手機端橫向擁擠 -->
                         <div class="flex gap-1.5 sm:gap-2 items-center">
                             <!-- v6.2.0: 即時報價開關（Firebase RTDB 串流：只更新畫面不寫 Firestore） -->
                             <button @click="toggleLiveQuotes()"
@@ -503,40 +505,74 @@
                                 <span class="whitespace-nowrap">即時</span>
                             </button>
 
-                            <!-- v5.38.0: 新增一鍵全部更新（依序更新台股 → 美股 → 期貨） -->
-                            <button @click="fetchAllPrices()" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md shadow hover:bg-indigo-500 disabled:bg-indigo-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                                title="依序更新匯率、台股、美股與期貨">
-                                <i class="fa-solid fa-arrows-rotate" :class="{'fa-spin': allPricesUpdating}"></i>
-                                <span class="whitespace-nowrap"><template v-if="allPricesUpdating">全更中…</template><template v-else><span class="hidden sm:inline">全部更新</span><span class="sm:hidden">全更</span></template></span>
-                            </button>
+                            <!-- 全部更新 Split Button（收斂台股／美股／期貨單獨更新） -->
+                            <div class="relative inline-flex shadow rounded-md">
+                                <button @click="closeToolbarMenus(); fetchAllPrices()" :disabled="anyPriceUpdating"
+                                    class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-indigo-600 rounded-l-md hover:bg-indigo-500 disabled:bg-indigo-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                                    title="依序更新匯率、台股、美股與期貨">
+                                    <i class="fa-solid fa-arrows-rotate" :class="{'fa-spin': anyPriceUpdating}"></i>
+                                    <span class="whitespace-nowrap">
+                                        <template v-if="allPricesUpdating">全更中…</template>
+                                        <template v-else-if="loadingTarget === 'TW'">台股中…</template>
+                                        <template v-else-if="loadingTarget === 'US'">美股中…</template>
+                                        <template v-else-if="futuresLoading">期貨中…</template>
+                                        <template v-else>全部更新</template>
+                                    </span>
+                                </button>
+                                <button type="button" @click="showQuickAddMenu = false; showRefreshMenu = !showRefreshMenu" :disabled="anyPriceUpdating"
+                                    class="px-2 py-2 text-xs sm:text-sm text-white bg-indigo-700 border-l border-indigo-500 rounded-r-md hover:bg-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                                    title="選擇單一市場更新">
+                                    <i class="fa-solid fa-chevron-down text-[10px]"></i>
+                                </button>
+                                <div v-if="showRefreshMenu"
+                                    class="absolute right-0 top-full mt-1.5 w-40 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-xl py-1 z-50 text-sm">
+                                    <button @click="closeToolbarMenus(); fetchPrices('TW')" :disabled="anyPriceUpdating"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2 disabled:opacity-50">
+                                        <i class="fa-solid fa-rotate text-slate-500 w-4"></i>更新台股
+                                    </button>
+                                    <button @click="closeToolbarMenus(); fetchPrices('US')" :disabled="anyPriceUpdating"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2 disabled:opacity-50">
+                                        <i class="fa-solid fa-rotate text-slate-600 w-4"></i>更新美股
+                                    </button>
+                                    <button @click="closeToolbarMenus(); fetchFuturesPricesDirect()" :disabled="anyPriceUpdating"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2 disabled:opacity-50">
+                                        <i class="fa-solid fa-rotate text-amber-600 w-4"></i>更新期貨
+                                    </button>
+                                </div>
+                            </div>
 
-                            <!-- v5.28.0: 期貨更新移到這裡與台股／美股並排。nav 是 sticky，
-                                 放頂端就永遠點得到，不必先切到期貨分頁再往下捲。
-                                 按鈕共用 anyPriceUpdating 互鎖，避免同時觸發。 -->
-                            <button @click="fetchPrices('TW')" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2 sm:px-3 py-2 text-sm font-medium text-white bg-slate-700 rounded-md shadow hover:bg-slate-600 disabled:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
-                                <i class="fa-solid fa-rotate" :class="{'fa-spin': loadingTarget === 'TW'}"></i>
-                                <span class="whitespace-nowrap"><template v-if="loadingTarget === 'TW'">更新中…</template><template v-else><span class="hidden sm:inline">更新</span>台股</template></span>
-                            </button>
-
-                            <button @click="fetchPrices('US')" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2 sm:px-3 py-2 text-sm font-medium text-white bg-slate-800 rounded-md shadow hover:bg-slate-700 disabled:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
-                                <i class="fa-solid fa-rotate" :class="{'fa-spin': loadingTarget === 'US'}"></i>
-                                <span class="whitespace-nowrap"><template v-if="loadingTarget === 'US'">更新中…</template><template v-else><span class="hidden sm:inline">更新</span>美股</template></span>
-                            </button>
-
-                            <button @click="fetchFuturesPricesDirect()" :disabled="anyPriceUpdating"
-                                class="flex items-center gap-1.5 px-2 sm:px-3 py-2 text-sm font-medium text-white bg-amber-700 rounded-md shadow hover:bg-amber-600 disabled:bg-amber-900 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
-                                <i class="fa-solid fa-rotate" :class="{'fa-spin': futuresLoading}"></i>
-                                <span class="whitespace-nowrap"><template v-if="futuresLoading">更新中…</template><template v-else><span class="hidden sm:inline">更新</span>期貨</template></span>
-                            </button>
-
-                            <button @click="openTransModal(null)"
-                                class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-white bg-gray-800 rounded-md shadow hover:bg-gray-700 transition-all ml-auto sm:ml-0">
-                                <i class="fa-solid fa-plus"></i>
-                                <span class="whitespace-nowrap">新增<span class="hidden sm:inline">交易</span></span>
-                            </button>
+                            <!-- 新增 Split Button（快捷新增股票／期貨／資金／筆記） -->
+                            <div class="relative inline-flex shadow rounded-md">
+                                <button @click="closeToolbarMenus(); openTransModal(null)"
+                                    class="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-gray-800 rounded-l-md hover:bg-gray-700 transition-all">
+                                    <i class="fa-solid fa-plus"></i>
+                                    <span class="whitespace-nowrap">新增<span class="hidden sm:inline">交易</span></span>
+                                </button>
+                                <button type="button" @click="showRefreshMenu = false; showQuickAddMenu = !showQuickAddMenu"
+                                    class="px-2 py-2 text-xs sm:text-sm text-white bg-gray-900 border-l border-gray-600 rounded-r-md hover:bg-gray-700 transition-all"
+                                    title="更多新增項目">
+                                    <i class="fa-solid fa-chevron-down text-[10px]"></i>
+                                </button>
+                                <div v-if="showQuickAddMenu"
+                                    class="absolute right-0 top-full mt-1.5 w-44 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-xl py-1 z-50 text-sm">
+                                    <button @click="closeToolbarMenus(); openTransModal(null)"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2">
+                                        <i class="fa-solid fa-arrow-trend-up text-blue-500 w-4"></i>股票買賣／股息
+                                    </button>
+                                    <button @click="closeToolbarMenus(); openFuturesModal(null)"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2">
+                                        <i class="fa-solid fa-file-contract text-amber-600 w-4"></i>期貨部位
+                                    </button>
+                                    <button @click="closeToolbarMenus(); openFundModal()"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2">
+                                        <i class="fa-solid fa-money-bill-transfer text-emerald-600 w-4"></i>出入金／資金
+                                    </button>
+                                    <button @click="closeToolbarMenus(); openNoteModal(null)"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2">
+                                        <i class="fa-solid fa-book text-purple-500 w-4"></i>投資筆記
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -727,7 +763,7 @@
                                         <strong>期貨轉倉提醒：</strong>還有 {{ futuresRollSummary.count }} 筆（{{ futuresRollSummary.lots }} 口）停在近月
                                         <span class="text-xs opacity-80 ml-1">— 最近結算 {{ futuresRollSummary.soonestDate }}（{{ futuresRollSummary.soonestLabel }}）</span>
                                     </div>
-                                    <button @click="activeSection = 'investments'; investmentsTab = 'futures'"
+                                    <button @click="activeSection = 'investments'; investmentsTab = 'futures'; futuresViewTab = 'positions'"
                                         class="px-3 py-1.5 rounded-md text-sm font-medium text-white transition"
                                         :class="futuresRollSummary.level === 'soon' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-red-600 hover:bg-red-500'">
                                         前往轉倉
@@ -735,26 +771,22 @@
                                 </div>
 
                                 <div class="flex flex-wrap gap-2 justify-center mb-6">
-                                    <button @click="toggleSection('overview')"
-                                        :class="activeSection==='overview' ? 'btn-active' : 'btn-inactive'"
-                                        class="border px-4 py-2 rounded-full shadow-sm text-sm transition"><i
-                                            class="fa-solid fa-chart-pie mr-2"></i>📊 資產大盤</button>
-                                    <button @click="toggleSection('cash')"
-                                        :class="activeSection==='cash' ? 'btn-active' : 'btn-inactive'"
-                                        class="border px-4 py-2 rounded-full shadow-sm text-sm transition"><i
-                                            class="fa-solid fa-wallet mr-2"></i>💵 資金管理</button>
                                     <button @click="toggleSection('investments')"
                                         :class="activeSection==='investments' ? 'btn-active' : 'btn-inactive'"
                                         class="border px-4 py-2 rounded-full shadow-sm text-sm transition"><i
                                             class="fa-solid fa-arrow-trend-up mr-2"></i>📈 投資部位</button>
-                                    <button @click="toggleSection('notes')"
-                                        :class="activeSection==='notes' ? 'btn-active' : 'btn-inactive'"
+                                    <button @click="toggleSection('overview')"
+                                        :class="activeSection==='overview' ? 'btn-active' : 'btn-inactive'"
                                         class="border px-4 py-2 rounded-full shadow-sm text-sm transition"><i
-                                            class="fa-solid fa-book mr-2"></i>📓 投資筆記</button>
+                                            class="fa-solid fa-chart-pie mr-2"></i>📊 走勢與風控</button>
+                                    <button @click="toggleSection('cash')"
+                                        :class="activeSection==='cash' ? 'btn-active' : 'btn-inactive'"
+                                        class="border px-4 py-2 rounded-full shadow-sm text-sm transition"><i
+                                            class="fa-solid fa-wallet mr-2"></i>💵 資金與負債</button>
                                     <button @click="toggleSection('performance')"
                                         :class="activeSection==='performance' ? 'btn-active' : 'btn-inactive'"
                                         class="border px-4 py-2 rounded-full shadow-sm text-sm transition"><i
-                                            class="fa-solid fa-list-ul mr-2"></i>📜 歷史績效</button>
+                                            class="fa-solid fa-list-ul mr-2"></i>📜 紀錄與筆記</button>
                                 </div>
 
                 
@@ -772,6 +804,11 @@
                                 :class="overviewTab === 'pie' ? 'bg-indigo-600 text-white shadow font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'"
                                 class="flex-1 py-2 text-sm rounded-lg transition duration-200">
                                 <i class="fa-solid fa-chart-pie mr-1.5"></i>持股占比
+                            </button>
+                            <button @click="overviewTab = 'risk'"
+                                :class="overviewTab === 'risk' ? 'bg-indigo-600 text-white shadow font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'"
+                                class="flex-1 py-2 text-sm rounded-lg transition duration-200">
+                                <i class="fa-solid fa-scale-unbalanced mr-1.5"></i>槓桿與曝險
                             </button>
                         </div>
 
@@ -1091,124 +1128,9 @@
                             <div class="col-span-2 text-[10px] text-gray-400 mt-1">各片 = 個別持股，灰片 = 同幣別現金，分母 = 股票現值 + 同幣別現金</div>
                         </div>
                         </div>
-                    </div>
-                </transition>
-    
 
-
-                <transition name="collapse">
-                    <div v-if="activeSection === 'cash'" class="zen-card p-4 md:p-6 mb-8">
-                        <div class="flex justify-between items-center mb-4">
-                            <h3 class="font-bold dark:text-white">資金管理</h3>
-                            <div class="flex items-center gap-2">
-                                <button @click="openFundModal()"
-                                    class="bg-gray-800 text-white px-3 py-1 text-sm rounded hover:bg-gray-700 transition"><i
-                                        class="fa-solid fa-money-bill-transfer mr-1"></i>入金/出金</button>
-                            </div>
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                            <!-- 四張卡片：台幣 / 美金 / 期貨權益 / 借款。v5.26.0 拿掉幣別佔比 —— 台美股帳戶是獨立看的，跨幣別合併沒有意義 -->
-                            <div
-                                class="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-xl border border-blue-100 dark:border-blue-900/30 text-center">
-                                <div class="text-xs text-blue-600 dark:text-blue-400 mb-1">台幣餘額 (TWD)</div>
-                                <div class="text-2xl font-bold text-blue-700 dark:text-blue-300"><span
-                                        v-if="showPrivacy">{{ formatCurrency(cashData.twd, 'TWD') }}</span><span
-                                        v-else>****</span></div>
-                            </div>
-                            <div
-                                class="bg-green-50 dark:bg-green-900/20 p-4 rounded-xl border border-green-100 dark:border-green-900/30 text-center">
-                                <div class="text-xs text-green-600 dark:text-green-400 mb-1">美金餘額 (USD)</div>
-                                <div class="text-2xl font-bold text-green-700 dark:text-green-300"><span
-                                        v-if="showPrivacy">{{ formatCurrency(cashData.usd, 'USD') }}</span><span
-                                        v-else>****</span></div>
-                                <div class="mt-2 pt-2 border-t border-green-100 dark:border-green-900/40 text-[11px] text-green-600/70 dark:text-green-400/70">
-                                    <span v-if="showPrivacy">≈ {{ formatCurrency((cashData.usd || 0) * exchangeRate, 'TWD') }}</span>
-                                    <span v-else>****</span>
-                                </div>
-                            </div>
-                            <div
-                                class="bg-orange-50 dark:bg-orange-900/20 p-4 rounded-xl border border-orange-100 dark:border-orange-900/30 text-center">
-                                <div class="text-xs text-orange-600 dark:text-orange-400 mb-1">期貨權益 (TWD)</div>
-                                <div class="text-2xl font-bold text-orange-700 dark:text-orange-300">
-                                    <span v-if="showPrivacy">{{ formatCurrency(futuresEquity, 'TWD') }}</span>
-                                    <span v-else>****</span>
-                                </div>
-                                <!-- 期貨最該盯的是保證金緩衝，這些數值本來就算好了，只是沒放上來 -->
-                                <div v-if="futuresTotalMarginUsed > 0"
-                                    class="mt-2 pt-2 border-t border-orange-100 dark:border-orange-900/40 space-y-1 text-[11px]">
-                                    <div class="flex justify-between text-orange-700/80 dark:text-orange-300/80">
-                                        <span>原始保證金</span>
-                                        <span v-if="showPrivacy">{{ formatCurrency(futuresTotalMarginUsed, 'TWD') }}</span>
-                                        <span v-else>****</span>
-                                    </div>
-                                    <div class="flex justify-between text-orange-700/80 dark:text-orange-300/80">
-                                        <span>可動用保證金</span>
-                                        <span v-if="showPrivacy" :class="futuresRiskMetrics.excessMargin < 0 ? 'text-red-600 dark:text-red-400 font-bold' : ''">
-                                            {{ formatCurrency(futuresRiskMetrics.excessMargin, 'TWD') }}</span>
-                                        <span v-else>****</span>
-                                    </div>
-                                    <div class="flex justify-between items-center font-semibold" :class="futuresRiskClass">
-                                        <span>風險指標</span>
-                                        <span>{{ futuresRiskRatio.toFixed(0) }}%<span class="ml-1 font-normal opacity-80">{{ futuresRiskLabel }}</span></span>
-                                    </div>
-                                </div>
-                                <div v-else class="mt-2 pt-2 border-t border-orange-100 dark:border-orange-900/40 text-[11px] text-orange-600/60 dark:text-orange-400/60">
-                                    無未平倉部位
-                                </div>
-                            </div>
-                            <div
-                                class="bg-purple-50 dark:bg-purple-900/20 p-4 rounded-xl border border-purple-100 dark:border-purple-900/30 relative">
-                                <div class="flex justify-between items-start mb-2">
-                                    <div class="text-xs text-purple-600 dark:text-purple-400">總借款 (TWD)</div>
-                                    <div class="flex gap-1">
-                                        <button @click="openLoanMgrModal"
-                                            class="text-xs bg-purple-100 dark:bg-purple-800 text-purple-600 dark:text-purple-300 px-2 py-0.5 rounded hover:bg-purple-200"><i
-                                                class="fa-solid fa-gear"></i> 管理</button>
-                                        <button @click="openLoanModal()"
-                                            class="text-xs bg-purple-600 text-white px-2 py-0.5 rounded hover:bg-purple-700"><i
-                                                class="fa-solid fa-pen-to-square"></i> 記帳</button>
-                                    </div>
-                                </div>
-                                <div class="text-2xl font-bold text-purple-700 dark:text-purple-300 text-center mb-1">
-                                    <span v-if="showPrivacy">{{ formatCurrency(totalLoanBalance, 'TWD') }}</span><span
-                                        v-else>****</span>
-                                </div>
-                                <div v-if="totalMonthlyPayment > 0" class="text-xs text-purple-500 dark:text-purple-400 text-center font-medium">
-                                    每月還款總計: 
-                                    <span v-if="showPrivacy">{{ formatCurrency(totalMonthlyPayment, 'TWD') }}</span><span
-                                        v-else>****</span>
-                                </div>
-                                <!-- v5.18.0: 年化利息成本。月繳含本金攤還，看不出真正的資金成本。 -->
-                                <div v-if="totalAnnualInterest > 0" class="text-xs text-center mb-2 text-purple-600 dark:text-purple-300">
-                                    年利息約
-                                    <span v-if="showPrivacy" class="font-bold">{{ formatCurrency(totalAnnualInterest, 'TWD') }}</span><span v-else>****</span>
-                                    <span v-if="weightedInterestRate !== null" class="opacity-70">（加權 {{ weightedInterestRate.toFixed(2) }}%）</span>
-                                </div>
-                                <div v-else class="text-[11px] text-center mb-2 text-purple-400/70 dark:text-purple-400/50">
-                                    於「管理」中填入年利率即可估算利息成本
-                                </div>
-                                <div class="space-y-1 max-h-24 overflow-y-auto custom-scrollbar">
-                                    <div v-for="l in activeLoans" :key="l.id"
-                                        class="border-b border-purple-100 dark:border-purple-800 pb-1 last:border-0">
-                                        <div class="flex justify-between text-xs">
-                                            <span class="text-purple-800 dark:text-purple-200">
-                                                {{ l.name }}
-                                                <span v-if="l.note" class="text-[10px] text-gray-400 dark:text-gray-400 ml-1">({{ l.note }})</span>
-                                            </span>
-                                            <span class="font-bold text-purple-700 dark:text-purple-300">
-                                                <span v-if="l.interestRate > 0" class="text-[10px] font-normal opacity-70 mr-1">{{ l.interestRate }}%</span>
-                                                <span v-if="showPrivacy">{{ formatCurrency(l.balance, 'TWD') }}</span><span
-                                                    v-else>****</span></span>
-                                        </div>
-                                        <div v-if="l.monthlyPayment > 0" class="text-[10px] text-purple-500/80 dark:text-purple-400/80 text-right mt-0.5">
-                                            月還: <span v-if="showPrivacy">{{ formatCurrency(l.monthlyPayment, 'TWD') }}</span><span v-else>****</span>
-                                        </div>
-                                    </div>
-                                    <div v-if="activeLoans.length===0" class="text-center text-xs text-purple-300">無借款</div>
-                                </div>
-                            </div>
-                        </div>
-                        
+                        <!-- 1.3 槓桿與曝險子面板（v6.5.0 自資金管理移入） -->
+                        <div v-if="overviewTab === 'risk'" class="zen-card p-4 md:p-6 mb-8">
                         <!-- ══ 配置：我把手上的錢放成多少市場部位 ══
                              v5.26.0: 原本「持倉曝險倍率」只是槓桿儀表板裡的一條細長條，
                              而且整個儀表板 v-if="totalLoanBalance > 0" —— 沒有借款的人根本看不到，
@@ -1465,44 +1387,133 @@
                             <div class="pt-1 border-t border-gray-100 dark:border-gray-700">兩者相乘剛好等於 金融總曝險 ÷ 金融淨資產，所以可以分開看、也可以合起來看。</div>
                             </div>
                         </div>
+                        </div>
                     </div>
                 </transition>
+    
 
-                
-
-
-                
 
                 <transition name="collapse">
-                    <div v-if="activeSection === 'notes'" class="zen-card p-4 md:p-6 mb-8">
+                    <div v-if="activeSection === 'cash'" class="zen-card p-4 md:p-6 mb-8">
                         <div class="flex justify-between items-center mb-4">
-                            <h3 class="font-bold dark:text-white">投資筆記</h3>
-                            <button @click="openNoteModal(null)"
-                                class="bg-gray-800 text-white px-3 py-1 text-sm rounded hover:bg-gray-700 transition"><i
-                                    class="fa-solid fa-pen-to-square mr-1"></i>新增筆記</button>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            <div v-for="note in notes" :key="note.id"
-                                class="zen-card p-4 note-card relative group hover:shadow-md transition">
-                                <div class="flex justify-between items-start mb-2">
-                                    <div class="font-bold text-lg dark:text-white">{{ note.title }}</div>
-                                    <div class="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <button @click="openNoteModal(note)"
-                                            class="text-gray-400 hover:text-blue-500"><i
-                                                class="fa-solid fa-pen"></i></button>
-                                        <button @click="deleteNote(note.id)" class="text-gray-400 hover:text-red-500"><i
-                                                class="fa-solid fa-trash"></i></button>
-                                    </div>
-                                </div>
-                                <div class="text-xs text-gray-400 mb-2">{{ note.date }}</div>
-                                <div class="text-sm text-gray-600 dark:text-gray-300 whitespace-pre-wrap">{{
-                                    note.content }}</div>
+                            <h3 class="font-bold dark:text-white">資金與負債</h3>
+                            <div class="flex items-center gap-2">
+                                <button @click="openFundModal()"
+                                    class="bg-gray-800 text-white px-3 py-1 text-sm rounded hover:bg-gray-700 transition"><i
+                                        class="fa-solid fa-money-bill-transfer mr-1"></i>入金/出金</button>
                             </div>
                         </div>
-                        <div v-if="notes.length === 0" class="text-center py-10 text-gray-400">目前沒有筆記，記錄一下投資心得吧！</div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                            <!-- 四張卡片：台幣 / 美金 / 期貨權益 / 借款。v5.26.0 拿掉幣別佔比 —— 台美股帳戶是獨立看的，跨幣別合併沒有意義 -->
+                            <div
+                                class="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-xl border border-blue-100 dark:border-blue-900/30 text-center">
+                                <div class="text-xs text-blue-600 dark:text-blue-400 mb-1">台幣餘額 (TWD)</div>
+                                <div class="text-2xl font-bold text-blue-700 dark:text-blue-300"><span
+                                        v-if="showPrivacy">{{ formatCurrency(cashData.twd, 'TWD') }}</span><span
+                                        v-else>****</span></div>
+                            </div>
+                            <div
+                                class="bg-green-50 dark:bg-green-900/20 p-4 rounded-xl border border-green-100 dark:border-green-900/30 text-center">
+                                <div class="text-xs text-green-600 dark:text-green-400 mb-1">美金餘額 (USD)</div>
+                                <div class="text-2xl font-bold text-green-700 dark:text-green-300"><span
+                                        v-if="showPrivacy">{{ formatCurrency(cashData.usd, 'USD') }}</span><span
+                                        v-else>****</span></div>
+                                <div class="mt-2 pt-2 border-t border-green-100 dark:border-green-900/40 text-[11px] text-green-600/70 dark:text-green-400/70">
+                                    <span v-if="showPrivacy">≈ {{ formatCurrency((cashData.usd || 0) * exchangeRate, 'TWD') }}</span>
+                                    <span v-else>****</span>
+                                </div>
+                            </div>
+                            <div
+                                class="bg-orange-50 dark:bg-orange-900/20 p-4 rounded-xl border border-orange-100 dark:border-orange-900/30 text-center">
+                                <div class="text-xs text-orange-600 dark:text-orange-400 mb-1">期貨權益 (TWD)</div>
+                                <div class="text-2xl font-bold text-orange-700 dark:text-orange-300">
+                                    <span v-if="showPrivacy">{{ formatCurrency(futuresEquity, 'TWD') }}</span>
+                                    <span v-else>****</span>
+                                </div>
+                                <!-- 期貨最該盯的是保證金緩衝，這些數值本來就算好了，只是沒放上來 -->
+                                <div v-if="futuresTotalMarginUsed > 0"
+                                    class="mt-2 pt-2 border-t border-orange-100 dark:border-orange-900/40 space-y-1 text-[11px]">
+                                    <div class="flex justify-between text-orange-700/80 dark:text-orange-300/80">
+                                        <span>原始保證金</span>
+                                        <span v-if="showPrivacy">{{ formatCurrency(futuresTotalMarginUsed, 'TWD') }}</span>
+                                        <span v-else>****</span>
+                                    </div>
+                                    <div class="flex justify-between text-orange-700/80 dark:text-orange-300/80">
+                                        <span>可動用保證金</span>
+                                        <span v-if="showPrivacy" :class="futuresRiskMetrics.excessMargin < 0 ? 'text-red-600 dark:text-red-400 font-bold' : ''">
+                                            {{ formatCurrency(futuresRiskMetrics.excessMargin, 'TWD') }}</span>
+                                        <span v-else>****</span>
+                                    </div>
+                                    <div class="flex justify-between items-center font-semibold" :class="futuresRiskClass">
+                                        <span>風險指標</span>
+                                        <span>{{ futuresRiskRatio.toFixed(0) }}%<span class="ml-1 font-normal opacity-80">{{ futuresRiskLabel }}</span></span>
+                                    </div>
+                                </div>
+                                <div v-else class="mt-2 pt-2 border-t border-orange-100 dark:border-orange-900/40 text-[11px] text-orange-600/60 dark:text-orange-400/60">
+                                    無未平倉部位
+                                </div>
+                            </div>
+                            <div
+                                class="bg-purple-50 dark:bg-purple-900/20 p-4 rounded-xl border border-purple-100 dark:border-purple-900/30 relative">
+                                <div class="flex justify-between items-start mb-2">
+                                    <div class="text-xs text-purple-600 dark:text-purple-400">總借款 (TWD)</div>
+                                    <div class="flex gap-1">
+                                        <button @click="openLoanMgrModal"
+                                            class="text-xs bg-purple-100 dark:bg-purple-800 text-purple-600 dark:text-purple-300 px-2 py-0.5 rounded hover:bg-purple-200"><i
+                                                class="fa-solid fa-gear"></i> 管理</button>
+                                        <button @click="openLoanModal()"
+                                            class="text-xs bg-purple-600 text-white px-2 py-0.5 rounded hover:bg-purple-700"><i
+                                                class="fa-solid fa-pen-to-square"></i> 記帳</button>
+                                    </div>
+                                </div>
+                                <div class="text-2xl font-bold text-purple-700 dark:text-purple-300 text-center mb-1">
+                                    <span v-if="showPrivacy">{{ formatCurrency(totalLoanBalance, 'TWD') }}</span><span
+                                        v-else>****</span>
+                                </div>
+                                <div v-if="totalMonthlyPayment > 0" class="text-xs text-purple-500 dark:text-purple-400 text-center font-medium">
+                                    每月還款總計: 
+                                    <span v-if="showPrivacy">{{ formatCurrency(totalMonthlyPayment, 'TWD') }}</span><span
+                                        v-else>****</span>
+                                </div>
+                                <!-- v5.18.0: 年化利息成本。月繳含本金攤還，看不出真正的資金成本。 -->
+                                <div v-if="totalAnnualInterest > 0" class="text-xs text-center mb-2 text-purple-600 dark:text-purple-300">
+                                    年利息約
+                                    <span v-if="showPrivacy" class="font-bold">{{ formatCurrency(totalAnnualInterest, 'TWD') }}</span><span v-else>****</span>
+                                    <span v-if="weightedInterestRate !== null" class="opacity-70">（加權 {{ weightedInterestRate.toFixed(2) }}%）</span>
+                                </div>
+                                <div v-else class="text-[11px] text-center mb-2 text-purple-400/70 dark:text-purple-400/50">
+                                    於「管理」中填入年利率即可估算利息成本
+                                </div>
+                                <div class="space-y-1 max-h-24 overflow-y-auto custom-scrollbar">
+                                    <div v-for="l in activeLoans" :key="l.id"
+                                        class="border-b border-purple-100 dark:border-purple-800 pb-1 last:border-0">
+                                        <div class="flex justify-between text-xs">
+                                            <span class="text-purple-800 dark:text-purple-200">
+                                                {{ l.name }}
+                                                <span v-if="l.note" class="text-[10px] text-gray-400 dark:text-gray-400 ml-1">({{ l.note }})</span>
+                                            </span>
+                                            <span class="font-bold text-purple-700 dark:text-purple-300">
+                                                <span v-if="l.interestRate > 0" class="text-[10px] font-normal opacity-70 mr-1">{{ l.interestRate }}%</span>
+                                                <span v-if="showPrivacy">{{ formatCurrency(l.balance, 'TWD') }}</span><span
+                                                    v-else>****</span></span>
+                                        </div>
+                                        <div v-if="l.monthlyPayment > 0" class="text-[10px] text-purple-500/80 dark:text-purple-400/80 text-right mt-0.5">
+                                            月還: <span v-if="showPrivacy">{{ formatCurrency(l.monthlyPayment, 'TWD') }}</span><span v-else>****</span>
+                                        </div>
+                                    </div>
+                                    <div v-if="activeLoans.length===0" class="text-center text-xs text-purple-300">無借款</div>
+                                </div>
+                            </div>
+                        </div>
+                        
                     </div>
                 </transition>
+
+                
+
+
+                
+
 
                 
 
@@ -1531,6 +1542,11 @@
                                 :class="performanceTab === 'transactions' ? 'bg-emerald-600 text-white shadow font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'"
                                 class="flex-1 py-2 text-sm rounded-lg transition duration-200 min-w-[80px]">
                                 <i class="fa-solid fa-list-ul mr-1.5"></i>交易明細
+                            </button>
+                            <button @click="performanceTab = 'notes'"
+                                :class="performanceTab === 'notes' ? 'bg-emerald-600 text-white shadow font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700'"
+                                class="flex-1 py-2 text-sm rounded-lg transition duration-200 min-w-[80px]">
+                                <i class="fa-solid fa-book mr-1.5"></i>投資筆記
                             </button>
                         </div>
 
@@ -1908,6 +1924,35 @@
                             </div>
                         </div>
                         </div>
+                                            <!-- 4.5 投資筆記子面板（v6.5.0 自獨立分頁整合） -->
+                        <div v-if="performanceTab === 'notes'" class="zen-card p-4 md:p-6 mb-8">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="font-bold dark:text-white">投資筆記</h3>
+                            <button @click="openNoteModal(null)"
+                                class="bg-gray-800 text-white px-3 py-1 text-sm rounded hover:bg-gray-700 transition"><i
+                                    class="fa-solid fa-pen-to-square mr-1"></i>新增筆記</button>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                            <div v-for="note in notes" :key="note.id"
+                                class="zen-card p-4 note-card relative group hover:shadow-md transition">
+                                <div class="flex justify-between items-start mb-2">
+                                    <div class="font-bold text-lg dark:text-white">{{ note.title }}</div>
+                                    <div class="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                        <button @click="openNoteModal(note)"
+                                            class="text-gray-400 hover:text-blue-500"><i
+                                                class="fa-solid fa-pen"></i></button>
+                                        <button @click="deleteNote(note.id)" class="text-gray-400 hover:text-red-500"><i
+                                                class="fa-solid fa-trash"></i></button>
+                                    </div>
+                                </div>
+                                <div class="text-xs text-gray-400 mb-2">{{ note.date }}</div>
+                                <div class="text-sm text-gray-600 dark:text-gray-300 whitespace-pre-wrap">{{
+                                    note.content }}</div>
+                            </div>
+                        </div>
+                        <div v-if="notes.length === 0" class="text-center py-10 text-gray-400">目前沒有筆記，記錄一下投資心得吧！</div>
+                        </div>
                     </div>
                 </transition>
     
@@ -1920,7 +1965,7 @@
                 
                 <!-- 投資部位 (股票、期貨、房地產) Section -->
                 <transition name="collapse">
-                    <div v-if="activeSection === 'overview' || activeSection === 'investments'" class="space-y-6">
+                    <div v-if="activeSection === 'investments'" class="space-y-6">
                         <!-- 子頁籤切換 -->
                         <div class="flex border-b border-gray-200 dark:border-gray-700 mb-6 bg-white dark:bg-gray-800 p-1 rounded-xl shadow-sm">
                             <button @click="investmentsTab = 'stocks'"
@@ -2167,6 +2212,21 @@
                             </div>
                         </div>
 
+                        <!-- v6.5.0: 期貨分頁內部切換，避免風控與歷史垂直疊成一條長軸 -->
+                        <div class="flex bg-gray-100 dark:bg-gray-800 rounded-lg p-1 mb-5 text-xs font-semibold">
+                            <button @click="futuresViewTab = 'positions'"
+                                :class="futuresViewTab === 'positions' ? 'bg-white dark:bg-gray-700 shadow text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'"
+                                class="flex-1 py-1.5 rounded-md transition">
+                                <i class="fa-solid fa-shield-halved mr-1"></i>未平倉與風控<span v-if="futuresPositions.length > 0" class="ml-1 text-[10px] opacity-80">({{ futuresPositions.length }})</span>
+                            </button>
+                            <button @click="futuresViewTab = 'history'"
+                                :class="futuresViewTab === 'history' ? 'bg-white dark:bg-gray-700 shadow text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'"
+                                class="flex-1 py-1.5 rounded-md transition">
+                                <i class="fa-solid fa-clock-rotate-left mr-1"></i>歷史與轉倉成本
+                            </button>
+                        </div>
+
+                        <div v-if="futuresViewTab === 'positions'">
                         <!-- 保證金與風控概覽（v5.37.0 名詞對齊券商 App、統一風險指標分級、補上可動用保證金與追繳緩衝） -->
                         <div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
                             <div class="bg-gray-50 dark:bg-gray-800 p-3 rounded-lg text-center">
@@ -2569,10 +2629,11 @@
                                 目前沒有未平倉期貨部位
                             </div>
                         </div>
+                        </div>
                             </div>
 
                         <!-- 期貨交易歷史與出入金紀錄 -->
-                        <div class="zen-card p-4 md:p-6 mb-8">
+                        <div v-if="futuresViewTab === 'history'" class="zen-card p-4 md:p-6 mb-8">
                             <div class="flex flex-wrap justify-between items-center gap-3 mb-4 border-b border-gray-100 dark:border-gray-700 pb-3">
                                 <h3 class="font-bold dark:text-white flex items-center gap-2">
                                     <i class="fa-solid fa-clock-rotate-left text-amber-600"></i> 期貨歷史明細與已實現損益

@@ -1,6 +1,6 @@
 import { db, auth, rtdb } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
-import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, FUTURES_FEE_DEFAULTS, calcFuturesLegCost, calcFuturesRolloverCost, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
+import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, FUTURES_FEE_PRODUCTS, normalizeFuturesFeeMap, calcFuturesLegCost, calcFuturesRolloverCost, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
 import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
 import { buildSubscriptionPayload, resolveLiveStockUpdate, resolveLiveFuturesUpdate, classifyBridgeHealth } from './utils/live-quotes.js';
 import { stockChangelog } from './changelog.js';
@@ -10,6 +10,7 @@ import {
     monthlyProfitData, monthlyProfitRange,
     futuresMargin, futuresPositions, showFuturesModal, futuresForm, showFuturesMarginModal, futuresMarginForm, futuresLoading, futuresTransactions, showFuturesActionModal, futuresActionForm,
     futuresHistoryRange, futuresHistoryStart, futuresHistoryEnd, editingFuturesFeeId, editingFuturesFeeValue,
+    futuresFeeRates, showFuturesFeeModal, futuresFeeForm,
     latestSnapshotDate,
     exposureTrendRange, exposureTrendStats, exposureTrendLoading,
     showFuturesTxEditModal, futuresTxEditForm,
@@ -75,7 +76,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     }
                     return ok;
                 };
-                let unsubscribeRealEstate = null, unsubscribeFuturesPositions = null, unsubscribeFuturesMargin = null, unsubscribeFuturesTransactions = null;
+                let unsubscribeRealEstate = null, unsubscribeFuturesPositions = null, unsubscribeFuturesMargin = null, unsubscribeFuturesTransactions = null, unsubscribeFuturesFees = null;
                 // --- v6.2.0: 即時報價 (Firebase RTDB 串流) ---
                 // 只更新 Vue 記憶體與顯示閃爍，絕不觸發 Firestore 寫入或 saveDailySnapshot。
                 const LIVE_QUOTES_STORAGE_KEY = 'mywallet_live_quotes';
@@ -535,9 +536,11 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             futuresMargin.value = { twd: 0, usd: 0 }; 
                             futuresPositions.value = []; 
                             futuresTransactions.value = [];
+                            futuresFeeRates.value = {};
                             if (unsubscribeFuturesPositions) unsubscribeFuturesPositions(); 
                             if (unsubscribeFuturesMargin) unsubscribeFuturesMargin(); 
                             if (unsubscribeFuturesTransactions) unsubscribeFuturesTransactions();
+                            if (unsubscribeFuturesFees) unsubscribeFuturesFees();
                         }
                     });
                     fetchExchangeRate();
@@ -1386,6 +1389,12 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                          if (doc.exists) futuresMargin.value = doc.data();
                          else futuresMargin.value = { twd: 0, usd: 0 };
                      });
+                     if (unsubscribeFuturesFees) unsubscribeFuturesFees();
+                     unsubscribeFuturesFees = db.collection('users').doc(uid).collection('settings').doc('config').onSnapshot(doc => {
+                         futuresFeeRates.value = doc.exists ? normalizeFuturesFeeMap(doc.data().futuresFees) : {};
+                     }, err => {
+                         console.warn('Error fetching futures fee settings:', err);
+                     });
                      if (unsubscribeFuturesPositions) unsubscribeFuturesPositions();
                      unsubscribeFuturesPositions = db.collection('users').doc(uid).collection('futures_positions').onSnapshot(snap => {
                          futuresPositions.value = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -1496,9 +1505,51 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 /** 表單目前選到的商品的保證金資訊（供介面顯示來源與日期） */
                 const futuresMarginInfo = computed(() => futuresDefaultsFor(futuresForm.value.symbol));
                 const futuresMarginAsOf = TAIFEX_MARGINS.asOf;
-                const futuresFeeAsOf = FUTURES_FEE_DEFAULTS.asOf;
 
-                /** 新增部位（建倉單邊）的預設手續費與期交稅試算；編輯既有部位或美元商品回傳 null */
+                // v6.3.1: 個人預設手續費設定（存雲端，公開程式碼不寫死個人費率）
+                const futuresFeeProducts = FUTURES_FEE_PRODUCTS;
+                const futuresFeeConfiguredCount = computed(() => Object.keys(futuresFeeRates.value || {}).length);
+                const openFuturesFeeModal = () => {
+                    const next = {};
+                    for (const p of FUTURES_FEE_PRODUCTS) {
+                        const val = futuresFeeRates.value[p.code];
+                        next[p.code] = val !== undefined && val !== null ? val : '';
+                    }
+                    futuresFeeForm.value = next;
+                    showFuturesFeeModal.value = true;
+                };
+                const clearFuturesFeeForm = () => {
+                    const next = {};
+                    for (const p of FUTURES_FEE_PRODUCTS) next[p.code] = '';
+                    futuresFeeForm.value = next;
+                };
+                const saveFuturesFeeSettings = async () => {
+                    if (!user.value) return;
+                    for (const p of FUTURES_FEE_PRODUCTS) {
+                        const raw = futuresFeeForm.value[p.code];
+                        if (raw === '' || raw === null || raw === undefined) continue;
+                        const n = Number(raw);
+                        if (!isFinite(n) || n < 0) {
+                            toastErr(`${p.name} 手續費必須是 0 或正數`);
+                            return;
+                        }
+                    }
+                    const cleaned = normalizeFuturesFeeMap(futuresFeeForm.value);
+                    try {
+                        await db.collection('users').doc(user.value.uid).collection('settings').doc('config')
+                            .set({ futuresFees: cleaned }, { merge: true });
+                        futuresFeeRates.value = cleaned;
+                        showFuturesFeeModal.value = false;
+                        const cnt = Object.keys(cleaned).length;
+                        toastOk(cnt > 0
+                            ? `已儲存 ${cnt} 項期貨預設手續費（留空項目忽略，期交稅仍自動計算）`
+                            : '已清空所有預設手續費（下單時僅自動計算期交稅）');
+                    } catch (e) {
+                        toastErr('儲存手續費設定失敗：' + e.message);
+                    }
+                };
+
+                /** 新增部位（建倉單邊）的手續費與期交稅試算；編輯既有部位或美元商品回傳 null */
                 const futuresOpenFeeEstimate = computed(() => {
                     const f = futuresForm.value;
                     if (!f || f.id) return null;
@@ -1507,7 +1558,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         symbol: f.symbol,
                         price: f.entryPrice,
                         lots: f.contracts,
-                        multiplier: f.multiplier
+                        multiplier: f.multiplier,
+                        feeMap: futuresFeeRates.value
                     });
                 });
                 const syncFuturesOpenFee = () => {
@@ -1889,14 +1941,16 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             closePrice: f.closePrice,
                             openPrice: f.newOpenPrice,
                             lots,
-                            multiplier: pos.multiplier
+                            multiplier: pos.multiplier,
+                            feeMap: futuresFeeRates.value
                         });
                     }
                     return calcFuturesLegCost({
                         symbol: pos.symbol,
                         price: f.closePrice,
                         lots,
-                        multiplier: pos.multiplier
+                        multiplier: pos.multiplier,
+                        feeMap: futuresFeeRates.value
                     });
                 });
                 const syncFuturesActionFee = () => {
@@ -2305,7 +2359,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             closePrice: f.closePrice,
                             openPrice: f.openPrice,
                             lots: f.contracts,
-                            multiplier: f.multiplier
+                            multiplier: f.multiplier,
+                            feeMap: futuresFeeRates.value
                         });
                     }
                     if (f.type === 'close') {
@@ -2313,7 +2368,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             symbol: f.symbol,
                             price: f.closePrice,
                             lots: f.contracts,
-                            multiplier: f.multiplier
+                            multiplier: f.multiplier,
+                            feeMap: futuresFeeRates.value
                         });
                     }
                     return null;
@@ -2863,6 +2919,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const allFuturesTransactions = await db.collection('users').doc(uid).collection('futures_transactions').get();
                         const allFunds = await db.collection('users').doc(uid).collection('funds').get();
                         const futuresMarginDoc = await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').get();
+                        const settingsConfigDoc = await db.collection('users').doc(uid).collection('settings').doc('config').get();
                         const obj = {
                             stocks: allStocks.docs.map(d => ({ id: d.id, ...d.data() })),
                             transactions: allTrans.docs.map(d => ({ id: d.id, ...d.data() })),
@@ -2876,7 +2933,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             futures_positions: allFuturesPositions.docs.map(d => ({ id: d.id, ...d.data() })),
                             futures_transactions: allFuturesTransactions.docs.map(d => ({ id: d.id, ...d.data() })),
                             funds: allFunds.docs.map(d => ({ id: d.id, ...d.data() })),
-                            futures_margin: futuresMarginDoc.exists ? futuresMarginDoc.data() : { twd: 0, usd: 0 }
+                            futures_margin: futuresMarginDoc.exists ? futuresMarginDoc.data() : { twd: 0, usd: 0 },
+                            futures_fees: normalizeFuturesFeeMap(settingsConfigDoc.exists ? settingsConfigDoc.data().futuresFees : null)
                         };
                         const fileName = `portfolio_BACKUP_${getLocalDate()}.json`;
                         const jsonStr = JSON.stringify(obj, null, 2);
@@ -2974,6 +3032,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                         }
                                         if (json.cash) await db.collection('users').doc(uid).collection('portfolio').doc('cash').set(json.cash, { merge: true });
                                         if (json.futures_margin) await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').set(json.futures_margin, { merge: true });
+                                        if (json.futures_fees && typeof json.futures_fees === 'object') await db.collection('users').doc(uid).collection('settings').doc('config').set({ futuresFees: normalizeFuturesFeeMap(json.futures_fees) }, { merge: true });
                                         alert('還原成功！頁面將重新整理。');
                                         location.reload();
                                     } catch (e) {
@@ -2995,7 +3054,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 };
 
                 // --- 本機檔案匯出／匯入與資料清除 ---
-                const exportData = async () => { if (!user.value) return; const uid = user.value.uid; const allStocks = await db.collection('users').doc(uid).collection('stocks').get(); const allTrans = await db.collection('users').doc(uid).collection('transactions').get(); const allRealized = await db.collection('users').doc(uid).collection('realized_gains').get(); const allDividends = await db.collection('users').doc(uid).collection('dividends').get(); const allHistory = await db.collection('users').doc(uid).collection('history').orderBy('date').get(); const allNotes = await db.collection('users').doc(uid).collection('notes').get(); const allLoans = await db.collection('users').doc(uid).collection('loans').get(); const allRealEstate = await db.collection('users').doc(uid).collection('real_estate').get(); const cashDoc = await db.collection('users').doc(uid).collection('portfolio').doc('cash').get(); const allFuturesPositions = await db.collection('users').doc(uid).collection('futures_positions').get(); const allFuturesTransactions = await db.collection('users').doc(uid).collection('futures_transactions').get(); const allFunds = await db.collection('users').doc(uid).collection('funds').get(); const futuresMarginDoc = await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').get(); const obj = { stocks: allStocks.docs.map(d => ({ id: d.id, ...d.data() })), transactions: allTrans.docs.map(d => ({ id: d.id, ...d.data() })), realized: allRealized.docs.map(d => ({ id: d.id, ...d.data() })), dividends: allDividends.docs.map(d => ({ id: d.id, ...d.data() })), history: allHistory.docs.map(d => d.data()), cash: cashDoc.exists ? cashDoc.data() : { twd: 0, usd: 0, loan: 0 }, notes: allNotes.docs.map(d => ({ id: d.id, ...d.data() })), loans: allLoans.docs.map(d => ({ id: d.id, ...d.data() })), real_estate: allRealEstate.docs.map(d => ({ id: d.id, ...d.data() })), futures_positions: allFuturesPositions.docs.map(d => ({ id: d.id, ...d.data() })), futures_transactions: allFuturesTransactions.docs.map(d => ({ id: d.id, ...d.data() })), funds: allFunds.docs.map(d => ({ id: d.id, ...d.data() })), futures_margin: futuresMarginDoc.exists ? futuresMarginDoc.data() : { twd: 0, usd: 0 } }; const a = document.createElement('a'); a.href = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(obj, null, 2)); a.download = `portfolio_FULL_BACKUP_${getLocalDate()}.json`; document.body.appendChild(a); a.click(); a.remove(); await markBackupDone(); };
+                const exportData = async () => { if (!user.value) return; const uid = user.value.uid; const allStocks = await db.collection('users').doc(uid).collection('stocks').get(); const allTrans = await db.collection('users').doc(uid).collection('transactions').get(); const allRealized = await db.collection('users').doc(uid).collection('realized_gains').get(); const allDividends = await db.collection('users').doc(uid).collection('dividends').get(); const allHistory = await db.collection('users').doc(uid).collection('history').orderBy('date').get(); const allNotes = await db.collection('users').doc(uid).collection('notes').get(); const allLoans = await db.collection('users').doc(uid).collection('loans').get(); const allRealEstate = await db.collection('users').doc(uid).collection('real_estate').get(); const cashDoc = await db.collection('users').doc(uid).collection('portfolio').doc('cash').get(); const allFuturesPositions = await db.collection('users').doc(uid).collection('futures_positions').get(); const allFuturesTransactions = await db.collection('users').doc(uid).collection('futures_transactions').get(); const allFunds = await db.collection('users').doc(uid).collection('funds').get(); const futuresMarginDoc = await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').get(); const settingsConfigDoc = await db.collection('users').doc(uid).collection('settings').doc('config').get(); const obj = { stocks: allStocks.docs.map(d => ({ id: d.id, ...d.data() })), transactions: allTrans.docs.map(d => ({ id: d.id, ...d.data() })), realized: allRealized.docs.map(d => ({ id: d.id, ...d.data() })), dividends: allDividends.docs.map(d => ({ id: d.id, ...d.data() })), history: allHistory.docs.map(d => d.data()), cash: cashDoc.exists ? cashDoc.data() : { twd: 0, usd: 0, loan: 0 }, notes: allNotes.docs.map(d => ({ id: d.id, ...d.data() })), loans: allLoans.docs.map(d => ({ id: d.id, ...d.data() })), real_estate: allRealEstate.docs.map(d => ({ id: d.id, ...d.data() })), futures_positions: allFuturesPositions.docs.map(d => ({ id: d.id, ...d.data() })), futures_transactions: allFuturesTransactions.docs.map(d => ({ id: d.id, ...d.data() })), funds: allFunds.docs.map(d => ({ id: d.id, ...d.data() })), futures_margin: futuresMarginDoc.exists ? futuresMarginDoc.data() : { twd: 0, usd: 0 }, futures_fees: normalizeFuturesFeeMap(settingsConfigDoc.exists ? settingsConfigDoc.data().futuresFees : null) }; const a = document.createElement('a'); a.href = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(obj, null, 2)); a.download = `portfolio_FULL_BACKUP_${getLocalDate()}.json`; document.body.appendChild(a); a.click(); a.remove(); await markBackupDone(); };
 
                 const exportSimplifiedPortfolio = () => {
                     if (!user.value) return;
@@ -3027,7 +3086,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
 
                 const triggerImport = () => { fileInput.value.click(); };
 
-                const handleImport = async (event) => { const file = event.target.files[0]; if (!file) return; const reader = new FileReader(); reader.onload = async (e) => { try { const json = JSON.parse(e.target.result); if (!confirm(`警告：這將使用備份檔案中的資料更新您的資產紀錄。\n\n若 ID 相同將覆蓋舊資料，ID 不同則新增。\n\n確定要執行還原嗎？`)) { event.target.value = ''; return; } loadingTarget.value = 'import'; const uid = user.value.uid; const batchLimit = 400; const restoreCollection = async (colName, dataArr) => { if (!dataArr || !Array.isArray(dataArr)) return; const chunks = []; for (let i = 0; i < dataArr.length; i += batchLimit) { chunks.push(dataArr.slice(i, i + batchLimit)); } for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(item => { if (item.id) { const docRef = db.collection('users').doc(uid).collection(colName).doc(item.id); const { id, ...data } = item; batch.set(docRef, data, { merge: true }); } }); await batch.commit(); } }; await restoreCollection('stocks', json.stocks); await restoreCollection('transactions', json.transactions); await restoreCollection('realized_gains', json.realized); await restoreCollection('dividends', json.dividends); await restoreCollection('notes', json.notes); await restoreCollection('loans', json.loans); await restoreCollection('real_estate', json.real_estate); await restoreCollection('futures_positions', json.futures_positions); await restoreCollection('futures_transactions', json.futures_transactions); await restoreCollection('funds', json.funds); if (json.history && Array.isArray(json.history)) { const chunks = []; for (let i = 0; i < json.history.length; i += batchLimit) { chunks.push(json.history.slice(i, i + batchLimit)); } for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(h => { if (h.date) { const docRef = db.collection('users').doc(uid).collection('history').doc(h.date); batch.set(docRef, h, { merge: true }); } }); await batch.commit(); } } if (json.cash) { await db.collection('users').doc(uid).collection('portfolio').doc('cash').set(json.cash, { merge: true }); } if (json.futures_margin) { await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').set(json.futures_margin, { merge: true }); } alert('還原成功！頁面將重新整理。'); location.reload(); } catch (err) { console.error(err); toastErr('還原失敗：檔案格式錯誤或網路問題'); loadingTarget.value = null; } }; reader.readAsText(file); };
+                const handleImport = async (event) => { const file = event.target.files[0]; if (!file) return; const reader = new FileReader(); reader.onload = async (e) => { try { const json = JSON.parse(e.target.result); if (!confirm(`警告：這將使用備份檔案中的資料更新您的資產紀錄。\n\n若 ID 相同將覆蓋舊資料，ID 不同則新增。\n\n確定要執行還原嗎？`)) { event.target.value = ''; return; } loadingTarget.value = 'import'; const uid = user.value.uid; const batchLimit = 400; const restoreCollection = async (colName, dataArr) => { if (!dataArr || !Array.isArray(dataArr)) return; const chunks = []; for (let i = 0; i < dataArr.length; i += batchLimit) { chunks.push(dataArr.slice(i, i + batchLimit)); } for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(item => { if (item.id) { const docRef = db.collection('users').doc(uid).collection(colName).doc(item.id); const { id, ...data } = item; batch.set(docRef, data, { merge: true }); } }); await batch.commit(); } }; await restoreCollection('stocks', json.stocks); await restoreCollection('transactions', json.transactions); await restoreCollection('realized_gains', json.realized); await restoreCollection('dividends', json.dividends); await restoreCollection('notes', json.notes); await restoreCollection('loans', json.loans); await restoreCollection('real_estate', json.real_estate); await restoreCollection('futures_positions', json.futures_positions); await restoreCollection('futures_transactions', json.futures_transactions); await restoreCollection('funds', json.funds); if (json.history && Array.isArray(json.history)) { const chunks = []; for (let i = 0; i < json.history.length; i += batchLimit) { chunks.push(json.history.slice(i, i + batchLimit)); } for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(h => { if (h.date) { const docRef = db.collection('users').doc(uid).collection('history').doc(h.date); batch.set(docRef, h, { merge: true }); } }); await batch.commit(); } } if (json.cash) { await db.collection('users').doc(uid).collection('portfolio').doc('cash').set(json.cash, { merge: true }); } if (json.futures_margin) { await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').set(json.futures_margin, { merge: true }); } if (json.futures_fees && typeof json.futures_fees === 'object') { await db.collection('users').doc(uid).collection('settings').doc('config').set({ futuresFees: normalizeFuturesFeeMap(json.futures_fees) }, { merge: true }); } alert('還原成功！頁面將重新整理。'); location.reload(); } catch (err) { console.error(err); toastErr('還原失敗：檔案格式錯誤或網路問題'); loadingTarget.value = null; } }; reader.readAsText(file); };
 
                 const clearAllUserData = async () => {
                     if (!user.value) return;
@@ -3051,6 +3110,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         }
                         await db.collection('users').doc(uid).collection('portfolio').doc('cash').delete();
                         await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').delete();
+                        await db.collection('users').doc(uid).collection('settings').doc('config').set({ futuresFees: firebase.firestore.FieldValue.delete() }, { merge: true });
                         alert('所有資料已成功清除，系統將自動登出。');
                         logout();
                     } catch (err) { console.error(err); toastErr('刪除失敗，請稍後再試：' + err.message); } finally { isLoading.value = false; }
@@ -4821,7 +4881,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     openFuturesModal, saveFuturesPosition, deleteFuturesPosition, closeFuturesPosition, rollFuturesPosition, applyRollSpread, onRollClosePriceInput, showFuturesActionModal, futuresActionForm, submitFuturesAction, openFuturesMarginModal, adjustFuturesMargin, autoFetchTaiexIndexPrice, fetchFuturesPricesDirect, onFuturesSymbolChange, onFuturesContractsChange, deleteFuturesTransaction, futuresHistoryTab, getFuturesDisplayName, futuresTotalMarginCashTwd,
                     futuresHistoryRange, futuresHistoryStart, futuresHistoryEnd, futuresHistoryBounds, futuresHistoryFiltered, futuresCloseRecords, futuresRolloverRecords, futuresRealizedSummary,
                     editingFuturesFeeId, editingFuturesFeeValue, startEditFuturesFee, cancelEditFuturesFee, saveFuturesFee,
-                    futuresMarginInfo, futuresMarginAsOf, futuresFeeAsOf, futuresStaleMarginPositions,
+                    futuresMarginInfo, futuresMarginAsOf, futuresStaleMarginPositions,
+                    futuresFeeRates, showFuturesFeeModal, futuresFeeForm, futuresFeeProducts, futuresFeeConfiguredCount,
+                    openFuturesFeeModal, clearFuturesFeeForm, saveFuturesFeeSettings,
                     futuresOpenFeeEstimate, resetFuturesOpenFee, clearFuturesOpenFee,
                     futuresActionFeeEstimate, resetFuturesActionFee,
                     futuresTxEditFeeEstimate, applyTxEditDefaultFee,

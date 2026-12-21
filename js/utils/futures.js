@@ -52,56 +52,99 @@ export const TAIFEX_MARGINS = {
 export const CONTRACT_MULTIPLIERS = { TX: 200, MTX: 50, TMF: 10, CDF: 2000, QFF: 100 };
 
 /**
- * 期貨／選擇權預設交易手續費（新臺幣／每口單邊）與交易稅率。
+ * 支援設定預設手續費的商品清單與法定期貨交易稅率。
  *
- * 來源：使用者券商電子下單手續費表（2026-12-21 提供）；
- * 股價指數類期貨交易稅率依《期貨交易稅條例》為契約金額之十萬分之 2（0.00002），
- * 臺指選擇權（權利金）為千分之 1（0.001）。
- * 券商調整手續費或法規異動時，請回來改這裡 —— 這是唯一的來源。
+ * 個人議價手續費不寫在公開程式碼裡，改由網頁「手續費設定」存入個人 Firestore
+ * (`users/{uid}/settings/config.futuresFees`) 跨裝置同步；留空即忽略手續費，
+ * 但法定期貨交易稅（《期貨交易稅條例》：股價類期貨契約金額十萬分之 2，
+ * 臺指選擇權權利金千分之 1）不同券商皆相同，無論是否設定手續費都會自動計算。
  */
-export const FUTURES_FEE_DEFAULTS = {
-    asOf: '2026-12-21',
-    products: {
-        TX:  { commission: 70,   taxRate: 0.00002, name: '大台指' },
-        MTX: { commission: 25,   taxRate: 0.00002, name: '小台指' },
-        TMF: { commission: 20,   taxRate: 0.00002, name: '微台指' },
-        // 選擇權目前網頁尚未開放建倉，先收錄費率備用
-        TXO: { commission: 18,   taxRate: 0.001,   name: '選擇權' },
-        // 個股期貨未提供電子手續費，預設不自動帶入（交由使用者手填）
-        CDF: { commission: null, taxRate: 0.00002, name: '台積電期貨' },
-        QFF: { commission: null, taxRate: 0.00002, name: '小型台積電期貨' }
-    }
-};
+export const FUTURES_FEE_PRODUCTS = [
+    { code: 'TX',  name: '大台指 (TX)',         taxRate: 0.00002, multiplier: 200 },
+    { code: 'MTX', name: '小台指 (MTX)',        taxRate: 0.00002, multiplier: 50 },
+    { code: 'TMF', name: '微台指 (TMF)',        taxRate: 0.00002, multiplier: 10 },
+    { code: 'CDF', name: '台積電期貨 (CDF)',    taxRate: 0.00002, multiplier: 2000 },
+    { code: 'QFF', name: '小型台積電期貨 (QFF)', taxRate: 0.00002, multiplier: 100 },
+    { code: 'TXO', name: '選擇權 (TXO)',        taxRate: 0.001,   multiplier: 50, note: '備用（尚無選擇權建倉）' }
+];
+
+export const TAIFEX_TAX_RATES = Object.fromEntries(
+    FUTURES_FEE_PRODUCTS.map(p => [p.code, p.taxRate])
+);
 
 const FEE_SYMBOL_ALIASES = { TXF: 'TX', MXF: 'MTX' };
 
-/** 查商品對應的預設手續費與稅率設定；查無回傳 null */
-export const futuresFeeRateOf = (symbol) => {
+const normalizeFeeSymbol = (symbol) => {
     const raw = String(symbol || '').trim().toUpperCase();
-    const key = FEE_SYMBOL_ALIASES[raw] || raw;
-    return FUTURES_FEE_DEFAULTS.products[key] || null;
+    return FEE_SYMBOL_ALIASES[raw] || raw;
 };
 
 /**
- * 計算期貨「單邊」（建倉或平倉 1 腿）預設手續費與期交稅。
+ * 清洗個人手續費設定表（來自 Firestore 或表單）。
+ *
+ * 只保留 FUTURES_FEE_PRODUCTS 支援且值為有限非負數字的項目；
+ * 空白字串、null、undefined、NaN、負數一律略過（視為未設定、忽略手續費）。
+ */
+export const normalizeFuturesFeeMap = (raw) => {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    const allowed = new Set(FUTURES_FEE_PRODUCTS.map(p => p.code));
+    for (const [k, v] of Object.entries(raw)) {
+        const code = normalizeFeeSymbol(k);
+        if (!allowed.has(code)) continue;
+        if (v === '' || v === null || v === undefined) continue;
+        const n = Number(v);
+        if (!isFinite(n) || n < 0) continue;
+        out[code] = n;
+    }
+    return out;
+};
+
+/** 查商品對應的法定期交稅率與使用者手續費；兩者皆無回傳 null */
+export const futuresFeeRateOf = (symbol, feeMap = null) => {
+    const rawUpper = String(symbol || '').trim().toUpperCase();
+    const key = FEE_SYMBOL_ALIASES[rawUpper] || rawUpper;
+    const taxRate = TAIFEX_TAX_RATES[key] ?? null;
+
+    let commission = null;
+    if (feeMap && typeof feeMap === 'object') {
+        const candidate = Object.prototype.hasOwnProperty.call(feeMap, key)
+            ? feeMap[key]
+            : Object.prototype.hasOwnProperty.call(feeMap, rawUpper)
+                ? feeMap[rawUpper]
+                : undefined;
+        if (candidate !== '' && candidate !== null && candidate !== undefined) {
+            const n = Number(candidate);
+            if (isFinite(n) && n >= 0) commission = n;
+        }
+    }
+
+    if (taxRate === null && commission === null) return null;
+    return { code: key, commission, taxRate };
+};
+
+/**
+ * 計算期貨「單邊」（建倉或平倉 1 腿）手續費與法定期交稅。
  *
  * 契約價值＝成交價 × 合約乘數 × 口數，期交稅四捨五入至整數元（與券商對帳單口徑一致）。
- * 未設定手續費的商品（例如個股期貨 CDF/QFF）或口數不合法時回傳 null，
- * 避免自動填入少了手續費的不完整金額。
- * 價格尚未輸入時仍回傳純手續費並標記 hasTax=false，讓呼叫端決定是否提示補算。
+ * - 使用者有填手續費：併計手續費 + 期交稅（價格未填時先回純手續費並標記 hasTax=false）
+ * - 使用者未填手續費：忽略手續費，但只要有價格仍會自動計算期交稅
+ * - 兩者皆算不出來（沒設手續費且沒填價格）或口數不合法時回傳 null，避免自動填入無意義的 0
  */
-export const calcFuturesLegCost = ({ symbol, price, lots, multiplier } = {}) => {
-    const raw = String(symbol || '').trim().toUpperCase();
-    const key = FEE_SYMBOL_ALIASES[raw] || raw;
-    const rate = FUTURES_FEE_DEFAULTS.products[key];
+export const calcFuturesLegCost = ({ symbol, price, lots, multiplier, feeMap } = {}) => {
     const n = Number(lots);
-    if (!rate || rate.commission === null || !(n > 0)) return null;
+    if (!(n > 0)) return null;
+    const rate = futuresFeeRateOf(symbol, feeMap);
+    if (!rate) return null;
 
-    const commission = Math.round(rate.commission * n);
-    const mult = Number(multiplier) || CONTRACT_MULTIPLIERS[key] || 0;
+    const hasCommission = rate.commission !== null;
+    const commission = hasCommission ? Math.round(rate.commission * n) : 0;
+    const mult = Number(multiplier) || CONTRACT_MULTIPLIERS[rate.code] || 0;
     const p = Number(price);
     const hasTax = isFinite(p) && p > 0 && mult > 0 && rate.taxRate > 0;
     const tax = hasTax ? Math.round(p * mult * n * rate.taxRate) : 0;
+
+    if (!hasCommission && !hasTax) return null;
 
     return {
         commission,
@@ -109,28 +152,43 @@ export const calcFuturesLegCost = ({ symbol, price, lots, multiplier } = {}) => 
         total: commission + tax,
         perLotCommission: rate.commission,
         lots: n,
+        hasCommission,
         hasTax
     };
 };
 
 /**
- * 計算展期「兩腿合計」（近月平倉 + 遠月建倉）預設手續費與期交稅。
+ * 計算展期「兩腿合計」（近月平倉 + 遠月建倉）手續費與法定期交稅。
  *
  * 兩腿分開呼叫 calcFuturesLegCost 各自四捨五入後再加總，與券商對帳單逐筆計稅一致。
  */
-export const calcFuturesRolloverCost = ({ symbol, closePrice, openPrice, lots, multiplier } = {}) => {
-    const near = calcFuturesLegCost({ symbol, price: closePrice, lots, multiplier });
-    if (!near) return null;
-    const far = calcFuturesLegCost({ symbol, price: openPrice, lots, multiplier });
+export const calcFuturesRolloverCost = ({ symbol, closePrice, openPrice, lots, multiplier, feeMap } = {}) => {
+    const near = calcFuturesLegCost({ symbol, price: closePrice, lots, multiplier, feeMap });
+    const far = calcFuturesLegCost({ symbol, price: openPrice, lots, multiplier, feeMap });
+    if (!near && !far) return null;
+
+    const zeroLeg = {
+        commission: 0,
+        tax: 0,
+        total: 0,
+        perLotCommission: null,
+        lots: Number(lots),
+        hasCommission: false,
+        hasTax: false
+    };
+    const nearLeg = near || zeroLeg;
+    const farLeg = far || zeroLeg;
+
     return {
-        commission: near.commission + far.commission,
-        tax: near.tax + far.tax,
-        total: near.total + far.total,
-        near,
-        far,
-        lots: near.lots,
-        perLotCommission: near.perLotCommission,
-        bothPricesReady: near.hasTax && far.hasTax
+        commission: nearLeg.commission + farLeg.commission,
+        tax: nearLeg.tax + farLeg.tax,
+        total: nearLeg.total + farLeg.total,
+        near: nearLeg,
+        far: farLeg,
+        lots: nearLeg.lots,
+        perLotCommission: nearLeg.perLotCommission ?? farLeg.perLotCommission ?? null,
+        hasCommission: nearLeg.hasCommission || farLeg.hasCommission,
+        bothPricesReady: nearLeg.hasTax && farLeg.hasTax
     };
 };
 

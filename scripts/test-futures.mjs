@@ -11,7 +11,7 @@ import {
     thirdWednesday, nextSettlementDate, settlementAfter, daysUntilSettlement, settlementStatusOf,
     splitPosition, mergePositions, mergeAllPositions, undoOpenPlan,
     undoOpenEffect, vwapOfOpens, repointTx,
-    FUTURES_FEE_DEFAULTS, futuresFeeRateOf, calcFuturesLegCost, calcFuturesRolloverCost
+    FUTURES_FEE_PRODUCTS, TAIFEX_TAX_RATES, normalizeFuturesFeeMap, futuresFeeRateOf, calcFuturesLegCost, calcFuturesRolloverCost
 } from '../js/utils/futures.js';
 
 let fail = 0;
@@ -470,62 +470,99 @@ check('小型台積電是 QFF', TAIFEX_PRODUCTS.QFF.cid, 'QFF');
 check('個股期貨 KindID=4', TAIFEX_PRODUCTS.CDF.kind, '4');
 check('指數期貨 KindID=1', TAIFEX_PRODUCTS.TX.kind, '1');
 
-// --- 預設手續費與期交稅試算 ---
-check('預設費率：大台 70', futuresFeeRateOf('TX').commission, 70);
-check('預設費率：小台 25', futuresFeeRateOf('MTX').commission, 25);
-check('預設費率：微台 20', futuresFeeRateOf('TMF').commission, 20);
-check('預設費率：選擇權 18', futuresFeeRateOf('TXO').commission, 18);
-check('預設費率：支援 TXF 別名與空白小寫', futuresFeeRateOf(' txf ').commission, 70);
-check('預設費率：支援 MXF 別名', futuresFeeRateOf('MXF').commission, 25);
-check('預設費率：未知商品回 null', futuresFeeRateOf('NOPE'), null);
-check('預設費率：表列日期存在', /^\d{4}-\d{2}-\d{2}$/.test(FUTURES_FEE_DEFAULTS.asOf), true);
+// --- 預設手續費設定清洗與法定稅率／動態 feeMap 試算 ---
+check('法定稅率表包含 6 項商品且股期／指數皆為 0.00002',
+    [
+        FUTURES_FEE_PRODUCTS.length,
+        TAIFEX_TAX_RATES.TX, TAIFEX_TAX_RATES.MTX, TAIFEX_TAX_RATES.TMF,
+        TAIFEX_TAX_RATES.CDF, TAIFEX_TAX_RATES.QFF, TAIFEX_TAX_RATES.TXO
+    ],
+    [6, 0.00002, 0.00002, 0.00002, 0.00002, 0.00002, 0.001]);
 
-// 個股期貨與非法口數不可自動帶入不完整金額
-check('單邊費用：CDF 未設手續費回 null', calcFuturesLegCost({ symbol: 'CDF', price: 1000, lots: 1 }), null);
-check('單邊費用：QFF 未設手續費回 null', calcFuturesLegCost({ symbol: 'QFF', price: 1000, lots: 1 }), null);
-check('單邊費用：未知代號回 null', calcFuturesLegCost({ symbol: 'XYZ', price: 20000, lots: 1 }), null);
-check('單邊費用：口數 0 回 null', calcFuturesLegCost({ symbol: 'TX', price: 20000, lots: 0 }), null);
-check('單邊費用：口數負數回 null', calcFuturesLegCost({ symbol: 'MTX', price: 20000, lots: -2 }), null);
+check('normalizeFuturesFeeMap：清洗空白／null／負數／NaN／未知鍵，保留 0 與正數，支援別名與小寫',
+    normalizeFuturesFeeMap({
+        TX: '70', mxf: 25, TMF: 0, CDF: '', QFF: null, TXO: undefined,
+        BAD: 99, NEG: -5, NaNKey: 'abc', TXF_NOPE: 10
+    }),
+    { TX: 70, MTX: 25, TMF: 0 });
+check('normalizeFuturesFeeMap：非物件回空物件', normalizeFuturesFeeMap(null), {});
 
-// 期交稅四捨五入邊界（契約價值 × 0.00002）
-// TX: 23400 × 200 × 1 × 0.00002 = 93.6 → 94；手續費 70 → 合計 164
-check('單邊費用：大台 1 口稅 .6 進位',
-    calcFuturesLegCost({ symbol: 'TX', price: 23400, lots: 1 }),
-    { commission: 70, tax: 94, total: 164, perLotCommission: 70, lots: 1, hasTax: true });
-// MTX: 23400 × 50 × 2 × 0.00002 = 46.8 → 47；手續費 50 → 合計 97
-check('單邊費用：小台 2 口稅 .8 進位',
-    calcFuturesLegCost({ symbol: 'MTX', price: 23400, lots: 2 }),
-    { commission: 50, tax: 47, total: 97, perLotCommission: 25, lots: 2, hasTax: true });
-// TMF: 23200 × 10 × 1 × 0.00002 = 4.64 → 5；23100 → 4.62 → 5；22200 → 4.44 → 4
-check('單邊費用：微台 1 口稅 .44 捨去',
-    calcFuturesLegCost({ symbol: 'TMF', price: 22200, lots: 1 }),
-    { commission: 20, tax: 4, total: 24, perLotCommission: 20, lots: 1, hasTax: true });
-// 缺價格時仍回傳純手續費，hasTax 為 false
-check('單邊費用：未填價格僅計手續費',
-    calcFuturesLegCost({ symbol: 'MTX', price: '', lots: 3 }),
-    { commission: 75, tax: 0, total: 75, perLotCommission: 25, lots: 3, hasTax: false });
-// 明確傳入乘數時優先採用
-check('單邊費用：別名 TXF + 自訂乘數',
-    calcFuturesLegCost({ symbol: 'TXF', price: 20000, lots: 1, multiplier: 200 }),
-    { commission: 70, tax: 80, total: 150, perLotCommission: 70, lots: 1, hasTax: true });
+check('futuresFeeRateOf：未設 feeMap 時仍回法定稅率且 commission=null',
+    futuresFeeRateOf('TX', {}), { code: 'TX', commission: null, taxRate: 0.00002 });
+check('futuresFeeRateOf：支援 TXF 別名與空白小寫',
+    futuresFeeRateOf(' txf ', { TX: 55 }), { code: 'TX', commission: 55, taxRate: 0.00002 });
+check('futuresFeeRateOf：未知商品且無設定回 null',
+    futuresFeeRateOf('NOPE', {}), null);
+
+// 未設定手續費：有價格仍自動算期交稅，沒價格回 null
+check('單邊費用（未設手續費）：TX 有價格仍自動算期交稅',
+    calcFuturesLegCost({ symbol: 'TX', price: 23400, lots: 1, feeMap: {} }),
+    { commission: 0, tax: 94, total: 94, perLotCommission: null, lots: 1, hasCommission: false, hasTax: true });
+check('單邊費用（未設手續費）：CDF 有價格仍自動算期交稅',
+    calcFuturesLegCost({ symbol: 'CDF', price: 1000, lots: 1, feeMap: {} }),
+    { commission: 0, tax: 40, total: 40, perLotCommission: null, lots: 1, hasCommission: false, hasTax: true });
+check('單邊費用（未設手續費）：QFF 有價格仍自動算期交稅',
+    calcFuturesLegCost({ symbol: 'QFF', price: 1000, lots: 2, feeMap: {} }),
+    { commission: 0, tax: 4, total: 4, perLotCommission: null, lots: 2, hasCommission: false, hasTax: true });
+check('單邊費用（未設手續費）：未填價格回 null',
+    calcFuturesLegCost({ symbol: 'TX', price: '', lots: 1, feeMap: {} }), null);
+
+// 非法口數或未知商品
+check('單邊費用：未知代號回 null', calcFuturesLegCost({ symbol: 'XYZ', price: 20000, lots: 1, feeMap: {} }), null);
+check('單邊費用：口數 0 回 null', calcFuturesLegCost({ symbol: 'TX', price: 20000, lots: 0, feeMap: { TX: 50 } }), null);
+check('單邊費用：口數負數回 null', calcFuturesLegCost({ symbol: 'MTX', price: 20000, lots: -2, feeMap: { MTX: 20 } }), null);
+
+// 有設定手續費（含 0 元）與期交稅四捨五入邊界
+const sampleFees = { TX: 70, MTX: 25, TMF: 20, CDF: 30, QFF: 0 };
+check('單邊費用（有設）：大台 1 口稅 .6 進位',
+    calcFuturesLegCost({ symbol: 'TX', price: 23400, lots: 1, feeMap: sampleFees }),
+    { commission: 70, tax: 94, total: 164, perLotCommission: 70, lots: 1, hasCommission: true, hasTax: true });
+check('單邊費用（有設）：小台 2 口稅 .8 進位',
+    calcFuturesLegCost({ symbol: 'MTX', price: 23400, lots: 2, feeMap: sampleFees }),
+    { commission: 50, tax: 47, total: 97, perLotCommission: 25, lots: 2, hasCommission: true, hasTax: true });
+check('單邊費用（有設）：微台 1 口稅 .44 捨去',
+    calcFuturesLegCost({ symbol: 'TMF', price: 22200, lots: 1, feeMap: sampleFees }),
+    { commission: 20, tax: 4, total: 24, perLotCommission: 20, lots: 1, hasCommission: true, hasTax: true });
+check('單邊費用（有設）：CDF 支援使用者自訂手續費',
+    calcFuturesLegCost({ symbol: 'CDF', price: 1000, lots: 1, feeMap: sampleFees }),
+    { commission: 30, tax: 40, total: 70, perLotCommission: 30, lots: 1, hasCommission: true, hasTax: true });
+check('單邊費用（設為 0）：保留 hasCommission=true 且仍算期交稅',
+    calcFuturesLegCost({ symbol: 'QFF', price: 1000, lots: 1, feeMap: sampleFees }),
+    { commission: 0, tax: 2, total: 2, perLotCommission: 0, lots: 1, hasCommission: true, hasTax: true });
+check('單邊費用（有設）：未填價格僅計手續費',
+    calcFuturesLegCost({ symbol: 'MTX', price: '', lots: 3, feeMap: sampleFees }),
+    { commission: 75, tax: 0, total: 75, perLotCommission: 25, lots: 3, hasCommission: true, hasTax: false });
+check('單邊費用（有設）：別名 TXF + 自訂乘數',
+    calcFuturesLegCost({ symbol: 'TXF', price: 20000, lots: 1, multiplier: 200, feeMap: sampleFees }),
+    { commission: 70, tax: 80, total: 150, perLotCommission: 70, lots: 1, hasCommission: true, hasTax: true });
 
 // 展期兩腿合計：各腿獨立四捨五入後再相加
-// TMF 1 口：22600 × 10 × 0.00002 = 4.52 → 5；兩腿各自 4.52 進位為 5 + 5 = 10（若先加再捨會誤得 9）
 {
-    const roll = calcFuturesRolloverCost({ symbol: 'TMF', closePrice: 22600, openPrice: 22600, lots: 1 });
-    check('展期兩腿：各腿 .52 獨立進位後相加（5+5=10，非 9）',
-        [roll.commission, roll.tax, roll.total, roll.bothPricesReady],
-        [40, 10, 50, true]);
+    const roll = calcFuturesRolloverCost({ symbol: 'TMF', closePrice: 22600, openPrice: 22600, lots: 1, feeMap: sampleFees });
+    check('展期兩腿（有設）：各腿 .52 獨立進位後相加（5+5=10，非 9）',
+        [roll.commission, roll.tax, roll.total, roll.hasCommission, roll.bothPricesReady],
+        [40, 10, 50, true, true]);
 }
-// 展期缺遠月價：僅計近月稅與兩腿手續費，bothPricesReady 為 false
 {
-    const roll = calcFuturesRolloverCost({ symbol: 'TX', closePrice: 23400, openPrice: '', lots: 1 });
-    check('展期兩腿：缺遠月價標記 bothPricesReady=false',
-        [roll.commission, roll.tax, roll.total, roll.bothPricesReady],
-        [140, 94, 234, false]);
+    const roll = calcFuturesRolloverCost({ symbol: 'TMF', closePrice: 22600, openPrice: 22600, lots: 1, feeMap: {} });
+    check('展期兩腿（未設手續費）：仍算兩腿期交稅（5+5=10）',
+        [roll.commission, roll.tax, roll.total, roll.hasCommission, roll.bothPricesReady],
+        [0, 10, 10, false, true]);
 }
-check('展期兩腿：個股期貨回 null',
-    calcFuturesRolloverCost({ symbol: 'CDF', closePrice: 1000, openPrice: 1005, lots: 1 }), null);
+{
+    const roll = calcFuturesRolloverCost({ symbol: 'TX', closePrice: 23400, openPrice: '', lots: 1, feeMap: {} });
+    check('展期兩腿（未設手續費、缺遠月價）：仍算近月稅且不爆炸',
+        [roll.commission, roll.tax, roll.total, roll.hasCommission, roll.bothPricesReady],
+        [0, 94, 94, false, false]);
+}
+{
+    const roll = calcFuturesRolloverCost({ symbol: 'TX', closePrice: 23400, openPrice: '', lots: 1, feeMap: sampleFees });
+    check('展期兩腿（有設、缺遠月價）：標記 bothPricesReady=false',
+        [roll.commission, roll.tax, roll.total, roll.hasCommission, roll.bothPricesReady],
+        [140, 94, 234, true, false]);
+}
+check('展期兩腿（未設手續費且兩價皆空）：回 null',
+    calcFuturesRolloverCost({ symbol: 'TX', closePrice: '', openPrice: '', lots: 1, feeMap: {} }), null);
 
 console.log(fail ? `\n❌ ${fail} 項失敗` : '\n全部通過');
 if (typeof process !== 'undefined' && process.exit) process.exit(fail ? 1 : 0);

@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.3.0</title>
+    <title>我的投資組合 | Portfolio v6.3.1</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -2151,7 +2151,11 @@
                             </h3>
                             <!-- v5.28.0: 「更新期貨」移到頂端與更新台股／美股並排（nav 是 sticky，
                                  不必先切分頁再往下捲）。這裡只留期貨專屬的兩個動作。 -->
-                            <div class="flex gap-2">
+                            <div class="flex flex-wrap gap-2">
+                                <button @click="openFuturesFeeModal()"
+                                    class="bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 px-3 py-1 text-sm rounded border border-gray-300/60 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600 transition">
+                                    <i class="fa-solid fa-sliders mr-1"></i>手續費設定<span v-if="futuresFeeConfiguredCount > 0" class="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 font-bold">{{ futuresFeeConfiguredCount }}</span>
+                                </button>
                                 <button @click="openFuturesMarginModal()"
                                     class="bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 px-3 py-1 text-sm rounded border border-amber-300/40 hover:bg-amber-200 transition">
                                     <i class="fa-solid fa-scale-balanced mr-1"></i>調整保證金
@@ -3387,6 +3391,53 @@
                 </div>
             </div>
 
+            <!-- v6.3.1: 期貨預設手續費設定 Modal（z-[60] 可從建倉／平倉／展期 Modal 內直接開啟疊在上方） -->
+            <div v-if="showFuturesFeeModal"
+                class="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[60] p-4">
+                <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden max-h-[90vh] flex flex-col">
+                    <div class="bg-amber-600 text-white px-6 py-4 flex justify-between items-center">
+                        <h3 class="font-bold flex items-center gap-2">
+                            <i class="fa-solid fa-sliders"></i> 期貨預設手續費設定
+                        </h3>
+                        <button @click="showFuturesFeeModal=false" class="text-white hover:text-gray-200">
+                            <i class="fa-solid fa-times"></i>
+                        </button>
+                    </div>
+                    <div class="p-6 space-y-4 overflow-y-auto">
+                        <p class="text-xs text-gray-600 dark:text-gray-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200/70 dark:border-amber-800/60 rounded-lg px-3 py-2.5 leading-relaxed">
+                            填寫各商品<strong>每口單邊電子手續費（NT$）</strong>，留空則忽略手續費；
+                            <strong>法定期貨交易稅（十萬分之 2）無論是否設定手續費皆會自動計算</strong>。
+                            設定僅儲存於您的個人雲端帳號並跨裝置同步。
+                        </p>
+                        <div class="space-y-3">
+                            <div v-for="p in futuresFeeProducts" :key="p.code" class="flex items-center justify-between gap-3">
+                                <div class="min-w-0">
+                                    <div class="text-sm font-bold text-gray-700 dark:text-gray-200">{{ p.name }}</div>
+                                    <div v-if="p.note" class="text-[10px] text-gray-400">{{ p.note }}</div>
+                                </div>
+                                <div class="w-32 shrink-0 flex items-center gap-1.5">
+                                    <input type="number" min="0" step="1" v-model="futuresFeeForm[p.code]"
+                                        class="zen-input font-mono text-right py-1.5" placeholder="留空忽略">
+                                    <span class="text-xs text-gray-400 shrink-0">元</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="bg-gray-50 dark:bg-gray-700 px-6 py-4 flex justify-between items-center gap-3">
+                        <button type="button" @click="clearFuturesFeeForm"
+                            class="text-xs text-gray-500 dark:text-gray-300 hover:text-red-500 dark:hover:text-red-400 underline">
+                            全部清空
+                        </button>
+                        <div class="flex gap-2">
+                            <button @click="showFuturesFeeModal=false"
+                                class="px-4 py-2 rounded text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600 transition">取消</button>
+                            <button @click="saveFuturesFeeSettings"
+                                class="px-6 py-2 rounded bg-amber-600 text-white font-semibold hover:bg-amber-500 transition">儲存設定</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- 期貨部位 新增/編輯 Modal -->
             <div v-if="showFuturesModal"
                 class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
@@ -3528,7 +3579,7 @@
                                 <div v-if="formErrors.marginUsed" class="field-error">{{ formErrors.marginUsed }}</div>
                         </div>
 
-                        <!-- v6.3.0: 建倉單邊手續費 + 期交稅 -->
+                        <!-- v6.3.0 / v6.3.1: 建倉單邊手續費 + 期交稅 -->
                         <div v-if="!futuresForm.id">
                             <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1 flex justify-between items-center gap-2 flex-wrap">
                                 <span>建倉手續費 + 交易稅（選填，單邊）</span>
@@ -3536,7 +3587,7 @@
                                     <button v-if="futuresOpenFeeEstimate && Number(futuresForm.fee) !== futuresOpenFeeEstimate.total"
                                         type="button" @click="resetFuturesOpenFee"
                                         class="text-amber-600 hover:text-amber-500 dark:text-amber-400 underline">
-                                        套用預設 ({{ futuresOpenFeeEstimate.total }})
+                                        套用試算 ({{ futuresOpenFeeEstimate.total }})
                                     </button>
                                     <button v-if="Number(futuresForm.fee) > 0"
                                         type="button" @click="clearFuturesOpenFee"
@@ -3549,20 +3600,26 @@
                                 class="zen-input font-mono" placeholder="0（留空視為 0）">
                             <div v-if="formErrors.fee" class="field-error">{{ formErrors.fee }}</div>
                             <p v-if="futuresOpenFeeEstimate" class="text-[11px] text-gray-400 mt-1 leading-relaxed">
-                                <template v-if="futuresOpenFeeEstimate.hasTax">
+                                <template v-if="futuresOpenFeeEstimate.hasCommission && futuresOpenFeeEstimate.hasTax">
                                     手續費 {{ futuresOpenFeeEstimate.perLotCommission }} × {{ futuresOpenFeeEstimate.lots }} = {{ formatNumber(futuresOpenFeeEstimate.commission) }}
                                     + 期交稅 {{ formatNumber(futuresOpenFeeEstimate.tax) }}
                                     = <strong>{{ formatNumber(futuresOpenFeeEstimate.total) }}</strong>
-                                    （費率表 {{ futuresFeeAsOf }}，可自行微調）。
+                                    （可自行微調）。
                                 </template>
-                                <template v-else>
+                                <template v-else-if="futuresOpenFeeEstimate.hasCommission">
                                     手續費 {{ futuresOpenFeeEstimate.perLotCommission }} × {{ futuresOpenFeeEstimate.lots }} = {{ formatNumber(futuresOpenFeeEstimate.commission) }}；
                                     填入建倉價後將自動補算期交稅（十萬分之 2）。
+                                </template>
+                                <template v-else>
+                                    期交稅 <strong>{{ formatNumber(futuresOpenFeeEstimate.tax) }}</strong>（十萬分之 2 自動計算；尚未設定此商品手續費 ·
+                                    <button type="button" @click="openFuturesFeeModal()" class="underline font-bold text-amber-600 dark:text-amber-400">前往設定</button>）。
                                 </template>
                                 儲存時將同步從期貨保證金扣除；補登既有部位請填 0。
                             </p>
                             <p v-else-if="futuresForm.symbol && futuresForm.currency === 'TWD'" class="text-[11px] text-gray-400 mt-1 leading-relaxed">
-                                此商品尚未設定預設手續費，請依券商對帳單手填（儲存時將同步從保證金扣除；補登既有部位請填 0）。
+                                填入建倉價後將自動計算期交稅（十萬分之 2）；如需併計券商手續費可
+                                <button type="button" @click="openFuturesFeeModal()" class="underline font-bold text-amber-600 dark:text-amber-400">前往設定</button>
+                                。儲存時將同步從保證金扣除；補登既有部位請填 0。
                             </p>
                             <p v-else class="text-[11px] text-gray-400 mt-1 leading-relaxed">
                                 儲存時若金額大於 0，將同步從期貨保證金扣除；補登既有部位請填 0。
@@ -3796,19 +3853,38 @@
                                 placeholder="0（留空視為 0）">
                             <p v-if="futuresActionFeeEstimate" class="text-[11px] text-gray-400 mt-1 leading-relaxed">
                                 <template v-if="futuresActionForm.mode === 'rollover'">
-                                    兩腿合計：手續費 {{ futuresActionFeeEstimate.perLotCommission }} × {{ futuresActionFeeEstimate.lots }} × 2 = {{ formatNumber(futuresActionFeeEstimate.commission) }}
-                                    + 期交稅 {{ formatNumber(futuresActionFeeEstimate.tax) }}
-                                    <span v-if="!futuresActionFeeEstimate.bothPricesReady">（填入遠月價後自動補算遠月稅）</span>
-                                    = <strong>{{ formatNumber(futuresActionFeeEstimate.total) }}</strong>
-                                    （可依對帳單修改）。
+                                    <template v-if="futuresActionFeeEstimate.hasCommission">
+                                        兩腿合計：手續費 {{ futuresActionFeeEstimate.perLotCommission }} × {{ futuresActionFeeEstimate.lots }} × 2 = {{ formatNumber(futuresActionFeeEstimate.commission) }}
+                                        + 期交稅 {{ formatNumber(futuresActionFeeEstimate.tax) }}
+                                        <span v-if="!futuresActionFeeEstimate.bothPricesReady">（填入遠月價後自動補算遠月稅）</span>
+                                        = <strong>{{ formatNumber(futuresActionFeeEstimate.total) }}</strong>
+                                        （可依對帳單修改）。
+                                    </template>
+                                    <template v-else>
+                                        兩腿期交稅 <strong>{{ formatNumber(futuresActionFeeEstimate.tax) }}</strong>
+                                        <span v-if="!futuresActionFeeEstimate.bothPricesReady">（填入遠月價後自動補算遠月稅）</span>
+                                        ；尚未設定手續費 ·
+                                        <button type="button" @click="openFuturesFeeModal()" class="underline font-bold text-amber-600 dark:text-amber-400">前往設定</button>。
+                                    </template>
                                 </template>
                                 <template v-else>
-                                    手續費 {{ futuresActionFeeEstimate.perLotCommission }} × {{ futuresActionFeeEstimate.lots }} = {{ formatNumber(futuresActionFeeEstimate.commission) }}
-                                    + 期交稅 {{ formatNumber(futuresActionFeeEstimate.tax) }}
-                                    <span v-if="!futuresActionFeeEstimate.hasTax">（填入平倉價後自動補算期交稅）</span>
-                                    = <strong>{{ formatNumber(futuresActionFeeEstimate.total) }}</strong>
-                                    （費率表 {{ futuresFeeAsOf }}，可依對帳單修改）。
+                                    <template v-if="futuresActionFeeEstimate.hasCommission">
+                                        手續費 {{ futuresActionFeeEstimate.perLotCommission }} × {{ futuresActionFeeEstimate.lots }} = {{ formatNumber(futuresActionFeeEstimate.commission) }}
+                                        + 期交稅 {{ formatNumber(futuresActionFeeEstimate.tax) }}
+                                        <span v-if="!futuresActionFeeEstimate.hasTax">（填入平倉價後自動補算期交稅）</span>
+                                        = <strong>{{ formatNumber(futuresActionFeeEstimate.total) }}</strong>
+                                        （可依對帳單修改）。
+                                    </template>
+                                    <template v-else>
+                                        期交稅 <strong>{{ formatNumber(futuresActionFeeEstimate.tax) }}</strong>（十萬分之 2 自動計算；尚未設定手續費 ·
+                                        <button type="button" @click="openFuturesFeeModal()" class="underline font-bold text-amber-600 dark:text-amber-400">前往設定</button>）。
+                                    </template>
                                 </template>
+                            </p>
+                            <p v-else-if="futuresActionForm.pos && (!futuresActionForm.pos.currency || futuresActionForm.pos.currency === 'TWD')"
+                                class="text-[11px] text-gray-400 mt-1 leading-relaxed">
+                                填入價格後將自動計算期交稅（十萬分之 2）；如需併計券商手續費可
+                                <button type="button" @click="openFuturesFeeModal()" class="underline font-bold text-amber-600 dark:text-amber-400">前往設定</button>。
                             </p>
                         </div>
 
@@ -3927,7 +4003,7 @@
                                 <span>手續費 + 交易稅</span>
                                 <button v-if="futuresTxEditFeeEstimate" type="button" @click="applyTxEditDefaultFee"
                                     class="text-amber-600 hover:text-amber-500 dark:text-amber-400 text-[10px] font-bold underline">
-                                    帶入預設 ({{ futuresTxEditFeeEstimate.total }})
+                                    {{ futuresTxEditFeeEstimate.hasCommission ? '帶入預設' : '帶入期交稅' }} ({{ futuresTxEditFeeEstimate.total }})
                                 </button>
                             </label>
                             <input type="number" min="0" v-model="futuresTxEditForm.fee" class="zen-input font-mono" placeholder="0">

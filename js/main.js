@@ -2,6 +2,7 @@ import { db, auth, rtdb } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
 import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, FUTURES_FEE_PRODUCTS, normalizeFuturesFeeMap, calcFuturesLegCost, calcFuturesRolloverCost, rolloverCostOf, summarizeRolloverCosts, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
 import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
+import { cnyesFundSearchUrl, cnyesFundDetailUrl, parseCnyesFundSearch, parseCnyesFundQuote, calcFundMarketValue, isAutoTrackedFund, applyFundDcaAddition } from './utils/funds.js';
 import { buildSubscriptionPayload, resolveLiveStockUpdate, resolveLiveFuturesUpdate, classifyBridgeHealth } from './utils/live-quotes.js';
 import { stockChangelog } from './changelog.js';
 
@@ -15,7 +16,9 @@ import {
     exposureTrendRange, exposureTrendStats, exposureTrendLoading,
     showFuturesTxEditModal, futuresTxEditForm,
     investmentsTab, performanceTab, overviewTab, futuresViewTab, showRefreshMenu, showQuickAddMenu, showAssetCardDetails,
-    mutualFundList, showMutualFundModal, mutualFundForm
+    mutualFundList, showMutualFundModal, mutualFundForm,
+    fundsLoading, fundSearchQuery, fundSearchResults, fundSearching, fundSearchError,
+    showFundDcaModal, fundDcaForm
 } from './store/index.js';
 const { createApp, ref, computed, onMounted, watch } = Vue;
 
@@ -1124,7 +1127,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 // 與它們並排後，看起來是同一組按鈕卻只有兩顆會一起變灰，而且可以同時觸發。
                 // v5.38.0: 加上 allPricesUpdating 供「全部更新」鎖定。
                 const allPricesUpdating = ref(false);
-                const anyPriceUpdating = computed(() => loadingTarget.value !== null || futuresLoading.value || allPricesUpdating.value);
+                const anyPriceUpdating = computed(() => loadingTarget.value !== null || futuresLoading.value || fundsLoading.value || allPricesUpdating.value);
 
                 // --- v5.27.0: 持倉曝險趨勢 ---
                 //
@@ -1261,34 +1264,240 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 const fetchRealEstate = (uid) => { if (unsubscribeRealEstate) unsubscribeRealEstate(); unsubscribeRealEstate = db.collection('users').doc(uid).collection('real_estate').onSnapshot(snap => { realEstateList.value = snap.docs.map(d => ({ id: d.id, ...d.data() })); }); };
                 let unsubscribeMutualFunds = null;
                 const fetchMutualFunds = (uid) => { if (unsubscribeMutualFunds) unsubscribeMutualFunds(); unsubscribeMutualFunds = db.collection('users').doc(uid).collection('funds').onSnapshot(snap => { mutualFundList.value = snap.docs.map(d => ({ id: d.id, ...d.data() })); }); };
-                // --- 共同基金 CRUD ---
+                // --- 共同基金 CRUD（v6.6.0 支援鉅亨網搜尋綁定、自動抓淨值與定期定額加碼）---
                 const openMutualFundModal = (fund) => {
+                    fundSearchQuery.value = '';
+                    fundSearchResults.value = [];
+                    fundSearchError.value = '';
                     if (fund) {
-                        mutualFundForm.value = { ...fund };
+                        mutualFundForm.value = {
+                            cnyesId: '', units: '', nav: '', prevNav: '', navDate: '',
+                            ...fund
+                        };
                     } else {
-                        mutualFundForm.value = { id: null, name: '', currency: 'TWD', costBasis: '', currentValue: '', purchaseDate: '', note: '' };
+                        mutualFundForm.value = {
+                            id: null, name: '', currency: 'TWD', costBasis: '', currentValue: '',
+                            purchaseDate: '', note: '', cnyesId: '', units: '', nav: '', prevNav: '', navDate: ''
+                        };
                     }
                     clearFormErrors(); showMutualFundModal.value = true;
                 };
+
+                const searchCnyesFunds = async () => {
+                    const kw = (fundSearchQuery.value || '').trim();
+                    if (!kw) { fundSearchError.value = '請輸入基金關鍵字'; return; }
+                    const target = cnyesFundSearchUrl(kw);
+                    if (!target) return;
+                    fundSearching.value = true;
+                    fundSearchError.value = '';
+                    fundSearchResults.value = [];
+                    try {
+                        const res = await fetch(CF_PROXY + encodeURIComponent(target));
+                        if (res.status === 403) {
+                            fundSearchError.value = '代理尚未放行 fund.api.cnyes.com，請先部署最新 cloudflare-worker/stock-proxy.js';
+                            return;
+                        }
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        const json = await res.json();
+                        const list = parseCnyesFundSearch(json);
+                        fundSearchResults.value = list;
+                        if (!list.length) fundSearchError.value = '找不到符合的基金，可試試更短的關鍵字';
+                    } catch (e) {
+                        fundSearchError.value = '搜尋失敗：' + e.message;
+                    } finally {
+                        fundSearching.value = false;
+                    }
+                };
+
+                const selectSearchedFund = (item) => {
+                    if (!item) return;
+                    mutualFundForm.value.cnyesId = item.cnyesId;
+                    mutualFundForm.value.name = item.name;
+                    mutualFundForm.value.nav = item.nav ?? '';
+                    mutualFundForm.value.prevNav = item.prevNav ?? '';
+                    mutualFundForm.value.navDate = item.navDate || '';
+                    if (item.currency === 'TWD' || item.currency === 'USD') {
+                        mutualFundForm.value.currency = item.currency;
+                    } else if (item.currency) {
+                        showToast(`此基金為 ${item.currency} 計價，目前內建僅支援 TWD/USD 匯率換算，請手動核對幣別`, 'info');
+                    }
+                    fundSearchResults.value = [];
+                    fundSearchError.value = '';
+                    onMutualFundUnitsChange();
+                };
+
+                const clearFundBinding = () => {
+                    mutualFundForm.value.cnyesId = '';
+                    mutualFundForm.value.nav = '';
+                    mutualFundForm.value.prevNav = '';
+                    mutualFundForm.value.navDate = '';
+                };
+
+                const onMutualFundUnitsChange = () => {
+                    const f = mutualFundForm.value;
+                    const calc = calcFundMarketValue(f.units, f.nav, f.currency);
+                    if (calc !== null) f.currentValue = calc;
+                };
+
                 const saveMutualFund = async () => {
                     if (!user.value) return;
                     if (!validateForm([['name', !!mutualFundForm.value.name, '請輸入基金名稱']])) return;
+                    const f = mutualFundForm.value;
+                    const unitsNum = f.units === '' || f.units === null || f.units === undefined ? null : Number(f.units);
+                    const navNum = f.nav === '' || f.nav === null || f.nav === undefined ? null : Number(f.nav);
+                    const prevNavNum = f.prevNav === '' || f.prevNav === null || f.prevNav === undefined ? null : Number(f.prevNav);
+                    const cnyesId = String(f.cnyesId || '').trim();
+                    const currency = f.currency || 'TWD';
+                    const autoVal = cnyesId && unitsNum > 0 && navNum > 0
+                        ? calcFundMarketValue(unitsNum, navNum, currency)
+                        : null;
                     const data = {
-                        name: mutualFundForm.value.name,
-                        currency: mutualFundForm.value.currency || 'TWD',
-                        costBasis: parseFloat(mutualFundForm.value.costBasis) || 0,
-                        currentValue: parseFloat(mutualFundForm.value.currentValue) || 0,
-                        purchaseDate: mutualFundForm.value.purchaseDate || '',
-                        note: mutualFundForm.value.note || '',
+                        name: f.name.trim(),
+                        currency,
+                        costBasis: parseFloat(f.costBasis) || 0,
+                        currentValue: autoVal !== null ? autoVal : (parseFloat(f.currentValue) || 0),
+                        purchaseDate: f.purchaseDate || '',
+                        note: f.note || '',
+                        cnyesId,
+                        units: unitsNum !== null && isFinite(unitsNum) && unitsNum >= 0 ? unitsNum : null,
+                        nav: navNum !== null && isFinite(navNum) && navNum > 0 ? navNum : null,
+                        prevNav: prevNavNum !== null && isFinite(prevNavNum) && prevNavNum > 0 ? prevNavNum : null,
+                        navDate: f.navDate || ''
                     };
                     const col = db.collection('users').doc(user.value.uid).collection('funds');
-                    if (mutualFundForm.value.id) {
-                        await col.doc(mutualFundForm.value.id).update(data);
+                    if (f.id) {
+                        await col.doc(f.id).update(data);
                     } else {
                         await col.add(data);
                     }
                     showMutualFundModal.value = false;
                     setTimeout(saveDailySnapshot, 500);
+                };
+
+                const fetchFundPrices = async () => {
+                    if (!user.value || fundsLoading.value) return;
+                    const tracked = mutualFundList.value.filter(isAutoTrackedFund);
+                    if (!tracked.length) {
+                        showToast('目前沒有綁定代碼與單位數的基金（編輯基金搜尋綁定後即可自動更新）', 'info');
+                        return;
+                    }
+                    fundsLoading.value = true;
+                    try {
+                        if (tracked.some(f => f.currency === 'USD')) {
+                            try { await fetchExchangeRate(); } catch (e) { /* 沿用既有匯率 */ }
+                        }
+                        const cache = new Map();
+                        let blocked403 = false;
+                        for (const fund of tracked) {
+                            const fid = String(fund.cnyesId).trim();
+                            if (cache.has(fid)) continue;
+                            const target = cnyesFundDetailUrl(fid);
+                            if (!target) { cache.set(fid, null); continue; }
+                            try {
+                                const res = await fetch(CF_PROXY + encodeURIComponent(target));
+                                if (res.status === 403) {
+                                    blocked403 = true;
+                                    cache.set(fid, null);
+                                    break;
+                                }
+                                if (!res.ok) { cache.set(fid, null); continue; }
+                                cache.set(fid, parseCnyesFundQuote(await res.json(), fid));
+                            } catch (e) {
+                                cache.set(fid, null);
+                            }
+                        }
+                        if (blocked403) {
+                            toastErr('Cloudflare Worker 尚未放行 fund.api.cnyes.com，請先部署最新 cloudflare-worker/stock-proxy.js');
+                            return;
+                        }
+                        const batch = db.batch();
+                        let ok = 0, fail = 0;
+                        const nowMs = Date.now();
+                        for (const fund of tracked) {
+                            const q = cache.get(String(fund.cnyesId).trim());
+                            const newVal = q ? calcFundMarketValue(fund.units, q.nav, fund.currency) : null;
+                            if (q && newVal !== null) {
+                                batch.update(db.collection('users').doc(user.value.uid).collection('funds').doc(fund.id), {
+                                    currentValue: newVal,
+                                    nav: q.nav,
+                                    prevNav: q.prevNav,
+                                    navChange: q.change,
+                                    navDate: q.navDate,
+                                    priceUpdatedAt: nowMs
+                                });
+                                ok++;
+                            } else {
+                                fail++;
+                            }
+                        }
+                        if (ok > 0) {
+                            await batch.commit();
+                            lastUpdated.value = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+                            setTimeout(saveDailySnapshot, 500);
+                            toastOk(`基金淨值已更新：成功 ${ok} 筆` + (fail > 0 ? `，失敗 ${fail} 筆` : ''));
+                        } else {
+                            toastErr('基金淨值更新失敗，請稍後再試');
+                        }
+                    } catch (e) {
+                        toastErr('更新基金淨值失敗：' + e.message);
+                    } finally {
+                        fundsLoading.value = false;
+                    }
+                };
+
+                const openFundDcaModal = (fund) => {
+                    if (!fund) return;
+                    fundDcaForm.value = {
+                        id: fund.id,
+                        name: fund.name || '',
+                        currency: fund.currency || 'TWD',
+                        currentCost: Number(fund.costBasis) || 0,
+                        currentUnits: Number(fund.units) || 0,
+                        nav: fund.nav || '',
+                        addedCost: '',
+                        addedUnits: '',
+                        date: getLocalDate()
+                    };
+                    clearFormErrors();
+                    showFundDcaModal.value = true;
+                };
+
+                const estimateFundDcaUnits = () => {
+                    const f = fundDcaForm.value;
+                    const cost = Number(f.addedCost), nav = Number(f.nav);
+                    if (!(cost > 0) || !(nav > 0)) { toastErr('請先輸入大於 0 的投入金額與成交淨值'); return; }
+                    f.addedUnits = Number((cost / nav).toFixed(4));
+                };
+
+                const fundDcaPreview = computed(() => {
+                    const f = fundDcaForm.value;
+                    if (!f || !f.id) return null;
+                    return applyFundDcaAddition(
+                        { costBasis: f.currentCost, units: f.currentUnits, nav: f.nav, currency: f.currency },
+                        { addedCost: f.addedCost, addedUnits: f.addedUnits, nav: f.nav }
+                    );
+                });
+
+                const saveFundDca = async () => {
+                    if (!user.value) return;
+                    const f = fundDcaForm.value;
+                    const res = fundDcaPreview.value;
+                    if (!res) {
+                        toastErr('請填入本次投入金額，並填寫新增單位數（或提供淨值供自動推算）');
+                        return;
+                    }
+                    const patch = {
+                        costBasis: res.costBasis,
+                        units: res.units,
+                        currentValue: res.currentValue,
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    };
+                    if (Number(f.nav) > 0) patch.nav = Number(f.nav);
+                    if (f.date) patch.purchaseDate = f.date;
+                    await db.collection('users').doc(user.value.uid).collection('funds').doc(f.id).update(patch);
+                    showFundDcaModal.value = false;
+                    setTimeout(saveDailySnapshot, 500);
+                    toastOk(`已加碼 +${res.addedUnits} 單位，累計 ${res.units} 單位`);
                 };
                 const deleteMutualFund = async (id) => {
                     if (!confirm('確定刪除此基金？')) return;
@@ -4575,6 +4784,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         if (twStockList.value.length > 0) { await fetchPrices('TW'); ran = true; }
                         if (usStockList.value.length > 0) { await fetchPrices('US'); ran = true; }
                         if (futuresPositions.value.length > 0) { await fetchFuturesPricesDirect(); ran = true; }
+                        if (mutualFundList.value.some(isAutoTrackedFund)) { await fetchFundPrices(); ran = true; }
                         if (!ran) {
                             await fetchExchangeRate();
                             showToast('目前無股票或期貨部位，已更新匯率', 'info');
@@ -4910,6 +5120,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     investmentsTab, performanceTab, overviewTab, futuresViewTab,
                     showRefreshMenu, showQuickAddMenu, showAssetCardDetails, closeToolbarMenus,
                     mutualFundList, showMutualFundModal, mutualFundForm, mutualFundTotalCost, mutualFundTotalValue, mutualFundTotalPnL, openMutualFundModal, saveMutualFund, deleteMutualFund,
+                    fundsLoading, fundSearchQuery, fundSearchResults, fundSearching, fundSearchError, searchCnyesFunds, selectSearchedFund, clearFundBinding, onMutualFundUnitsChange, fetchFundPrices, isAutoTrackedFund,
+                    showFundDcaModal, fundDcaForm, openFundDcaModal, estimateFundDcaUnits, fundDcaPreview, saveFundDca,
                     liveQuotesEnabled, liveBridgeStatus, liveStatusTooltip, liveQuoteFlash, toggleLiveQuotes
                 };
             }

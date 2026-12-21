@@ -19,6 +19,7 @@ const ALLOWED_HOSTS = new Set([
   'openapi.twse.com.tw',
   'www.tpex.org.tw',
   'ws.api.cnyes.com',
+  'fund.api.cnyes.com',     // 鉅亨網基金搜尋與淨值 API
   'mis.taifex.com.tw',      // 期交所即時行情（個股期貨與指數期貨，含日盤／夜盤）
   'openapi.taifex.com.tw'   // 期交所開放資料（每日行情，含一般／盤後時段）
 ]);

@@ -168,4 +168,12 @@ export const showAssetCardDetails = ref(false);
 // --- 基金相關狀態 ---
 export const mutualFundList = ref([]);
 export const showMutualFundModal = ref(false);
-export const mutualFundForm = ref({ id: null, name: '', currency: 'TWD', costBasis: '', currentValue: '', purchaseDate: '', note: '' });
+export const mutualFundForm = ref({ id: null, name: '', currency: 'TWD', costBasis: '', currentValue: '', purchaseDate: '', note: '', cnyesId: '', units: '', nav: '', prevNav: '', navDate: '' });
+// v6.6.0: 基金淨值自動更新與搜尋、定期定額加碼
+export const fundsLoading = ref(false);
+export const fundSearchQuery = ref('');
+export const fundSearchResults = ref([]);
+export const fundSearching = ref(false);
+export const fundSearchError = ref('');
+export const showFundDcaModal = ref(false);
+export const fundDcaForm = ref({ id: null, name: '', currency: 'TWD', currentCost: 0, currentUnits: 0, nav: '', addedCost: '', addedUnits: '', date: '' });

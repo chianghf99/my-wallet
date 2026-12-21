@@ -25,6 +25,9 @@ import { buildSnapshotFields } from '../js/utils/valuation.js';
 import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf,
          pickContract, pickDaySessionFirst, pickFromOpenData, OPEN_DATA_CONTRACT,
          cnyesUrl, cnyesEntry, parseCnyesQuote } from '../js/utils/futures.js';
+// 基金淨值查詢與市值換算也與前端共用（見 js/utils/funds.js）
+import { cnyesFundDetailUrl, parseCnyesFundQuote, calcFundMarketValue,
+         isAutoTrackedFund } from '../js/utils/funds.js';
 // 日期歸屬（台北小時 < 14 退回前一天）與觸發來源中繼欄位（有回歸測試）
 import { resolveSnapshotDate, buildSnapshotMeta } from './snapshot-core.mjs';
 // 錯誤訊息是 firebase-admin 給的、不是我們寫的，裡面會帶含 uid 的文件路徑。
@@ -247,6 +250,17 @@ const fetchFuturesQuote = async (code, expiry) => {
     return rows ? pickFromOpenData(rows, OPEN_DATA_CONTRACT[String(code).toUpperCase()], month, 'day') : null;
 };
 
+const fetchFundQuote = async (cnyesId) => {
+    const url = cnyesFundDetailUrl(cnyesId);
+    if (!url) return null;
+    try {
+        const json = await fetchJson(url);
+        return parseCnyesFundQuote(json, cnyesId);
+    } catch (e) {
+        return null;
+    }
+};
+
 // --- 主流程 ---
 
 const readCollection = async (userRef, name) => {
@@ -272,7 +286,7 @@ const processUser = async (db, uid, rate, label) => {
     const cash = await readDoc(userRef, 'portfolio', 'cash', { twd: 0, usd: 0 });
     const futuresMargin = await readDoc(userRef, 'portfolio', 'futures_margin', { twd: 0, usd: 0 });
 
-    if (!stocks.length && !futuresPositions.length) {
+    if (!stocks.length && !futuresPositions.length && !funds.length) {
         console.log(`${label} 沒有任何持倉，略過`);
         return;
     }
@@ -319,8 +333,45 @@ const processUser = async (db, uid, rate, label) => {
             }
         }
     }
+
+    // 2b. 更新已綁定代碼且有單位數的基金淨值（僅輸出筆數，不印名稱／代碼／單位數／金額）
+    const trackedFunds = funds.filter(isAutoTrackedFund);
+    let fundOk = 0, fundFail = 0;
+    if (trackedFunds.length) {
+        const fundCache = new Map();
+        for (const fund of trackedFunds) {
+            const fid = String(fund.cnyesId).trim();
+            if (!fundCache.has(fid)) {
+                fundCache.set(fid, await fetchFundQuote(fid));
+                await sleep(200);
+            }
+            const q = fundCache.get(fid);
+            const newVal = q ? calcFundMarketValue(fund.units, q.nav, fund.currency) : null;
+            if (q && newVal !== null) {
+                fund.currentValue = newVal;
+                fund.nav = q.nav;
+                fund.prevNav = q.prevNav;
+                fund.navChange = q.change;
+                fund.navDate = q.navDate;
+                batch.update(userRef.collection('funds').doc(fund.id), {
+                    currentValue: newVal,
+                    nav: q.nav,
+                    prevNav: q.prevNav,
+                    navChange: q.change,
+                    navDate: q.navDate,
+                    priceUpdatedAt: Date.now()
+                });
+                fundOk++;
+            } else {
+                fundFail++;
+            }
+        }
+    }
     await batch.commit();
     console.log(`${label} 報價更新：成功 ${ok} 筆、失敗 ${fail} 筆` + (fail ? `（台股 ${failTw}、美股 ${failUs}，已沿用資料庫既有價格）` : ''));
+    if (trackedFunds.length) {
+        console.log(`${label} 基金淨值更新：成功 ${fundOk} 筆、失敗 ${fundFail} 筆`);
+    }
 
     // 3. 計算並寫入快照
     const snapshot = buildSnapshotFields({

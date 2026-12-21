@@ -28,7 +28,7 @@
         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://www.gstatic.com;
         font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com;
         img-src 'self' data: blob: https://flagcdn.com https://www.svgrepo.com https://*.googleusercontent.com https://*.gstatic.com https://*.google.com;
-        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://stock-portfolio-df6dd-default-rtdb.asia-southeast1.firebasedatabase.app https://*.asia-southeast1.firebasedatabase.app wss://*.asia-southeast1.firebasedatabase.app https://*.firebasedatabase.app wss://*.firebasedatabase.app https://www.googleapis.com https://content.googleapis.com https://accounts.google.com https://stock-proxy.chicken7999.workers.dev https://ws.api.cnyes.com wss://ws.api.cnyes.com https://openapi.taifex.com.tw https://mis.taifex.com.tw https://openapi.twse.com.tw https://mis.twse.com.tw https://www.tpex.org.tw https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.exchangerate-api.com;
+        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://stock-portfolio-df6dd-default-rtdb.asia-southeast1.firebasedatabase.app https://*.asia-southeast1.firebasedatabase.app wss://*.asia-southeast1.firebasedatabase.app https://*.firebasedatabase.app wss://*.firebasedatabase.app https://www.googleapis.com https://content.googleapis.com https://accounts.google.com https://stock-proxy.chicken7999.workers.dev https://ws.api.cnyes.com wss://ws.api.cnyes.com https://fund.api.cnyes.com https://openapi.taifex.com.tw https://mis.taifex.com.tw https://openapi.twse.com.tw https://mis.twse.com.tw https://www.tpex.org.tw https://query1.finance.yahoo.com https://query2.finance.yahoo.com https://api.exchangerate-api.com;
         frame-src https://stock-portfolio-df6dd.firebaseapp.com https://accounts.google.com https://apis.google.com https://content.googleapis.com https://docs.google.com https://drive.google.com https://*.asia-southeast1.firebasedatabase.app https://*.firebasedatabase.app;
         worker-src 'self' blob:;
         manifest-src 'self';
@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.5.0</title>
+    <title>我的投資組合 | Portfolio v6.6.0</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -516,6 +516,7 @@
                                         <template v-else-if="loadingTarget === 'TW'">台股中…</template>
                                         <template v-else-if="loadingTarget === 'US'">美股中…</template>
                                         <template v-else-if="futuresLoading">期貨中…</template>
+                                        <template v-else-if="fundsLoading">基金中…</template>
                                         <template v-else><span class="hidden sm:inline">全部更新</span><span class="sm:hidden">更新</span></template>
                                     </span>
                                 </button>
@@ -537,6 +538,10 @@
                                     <button @click="closeToolbarMenus(); fetchFuturesPricesDirect()" :disabled="anyPriceUpdating"
                                         class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2 disabled:opacity-50">
                                         <i class="fa-solid fa-rotate text-amber-600 w-4"></i>更新期貨
+                                    </button>
+                                    <button @click="closeToolbarMenus(); fetchFundPrices()" :disabled="anyPriceUpdating"
+                                        class="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center gap-2 disabled:opacity-50">
+                                        <i class="fa-solid fa-seedling text-green-600 w-4"></i>更新基金
                                     </button>
                                 </div>
                             </div>
@@ -3198,46 +3203,84 @@
                         <!-- 2.4 基金部位子面板 -->
                         <div v-if="investmentsTab === 'funds'">
                             <div class="zen-card p-4 md:p-6 mb-8">
-                                <div class="flex justify-between items-center mb-4">
+                                <div class="flex flex-wrap justify-between items-center gap-2 mb-4">
                                     <h3 class="font-bold dark:text-white flex items-center gap-2"><i class="fa-solid fa-seedling text-green-600"></i> 基金管理</h3>
-                                    <button @click="openMutualFundModal(null)" class="bg-green-600 text-white px-3 py-1 text-sm rounded hover:bg-green-500 transition"><i class="fa-solid fa-plus mr-1"></i>新增基金</button>
+                                    <div class="flex flex-wrap gap-2">
+                                        <button @click="fetchFundPrices()" :disabled="anyPriceUpdating"
+                                            class="bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm rounded border border-gray-300/60 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed transition whitespace-nowrap">
+                                            <i class="fa-solid fa-rotate mr-1" :class="{'fa-spin': fundsLoading}"></i>{{ fundsLoading ? '更新中…' : '更新淨值' }}
+                                        </button>
+                                        <button @click="openMutualFundModal(null)" class="bg-green-600 text-white px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm rounded hover:bg-green-500 transition whitespace-nowrap"><i class="fa-solid fa-plus mr-1"></i>新增基金</button>
+                                    </div>
                                 </div>
 
                                 <!-- 統計列 -->
-                                <div class="grid grid-cols-3 gap-3 mb-5">
+                                <div class="grid grid-cols-3 gap-2.5 sm:gap-3 mb-5">
                                     <div class="bg-green-50 dark:bg-green-900/20 p-3 rounded-xl border border-green-100 dark:border-green-900/30 text-center">
                                         <div class="text-xs text-green-600 dark:text-green-400 mb-1">投入成本</div>
-                                        <div class="text-lg font-bold text-green-700 dark:text-green-300"><span v-if="showPrivacy">{{ formatCurrency(mutualFundTotalCost, 'TWD') }}</span><span v-else>****</span></div>
+                                        <div class="text-sm sm:text-lg font-bold text-green-700 dark:text-green-300"><span v-if="showPrivacy">{{ formatCurrency(mutualFundTotalCost, 'TWD') }}</span><span v-else>****</span></div>
                                     </div>
                                     <div class="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-xl border border-blue-100 dark:border-blue-900/30 text-center">
                                         <div class="text-xs text-blue-600 dark:text-blue-400 mb-1">目前市值</div>
-                                        <div class="text-lg font-bold text-blue-700 dark:text-blue-300"><span v-if="showPrivacy">{{ formatCurrency(mutualFundTotalValue, 'TWD') }}</span><span v-else>****</span></div>
+                                        <div class="text-sm sm:text-lg font-bold text-blue-700 dark:text-blue-300"><span v-if="showPrivacy">{{ formatCurrency(mutualFundTotalValue, 'TWD') }}</span><span v-else>****</span></div>
                                     </div>
                                     <div class="bg-gray-50 dark:bg-gray-800 p-3 rounded-xl border border-gray-100 dark:border-gray-700 text-center">
                                         <div class="text-xs text-gray-500 dark:text-gray-400 mb-1">未實現損益</div>
-                                        <div class="text-lg font-bold" :class="getPnlClass(mutualFundTotalPnL)"><span v-if="showPrivacy">{{ formatCurrency(mutualFundTotalPnL, 'TWD') }}</span><span v-else>****</span></div>
+                                        <div class="text-sm sm:text-lg font-bold" :class="getPnlClass(mutualFundTotalPnL)"><span v-if="showPrivacy">{{ formatCurrency(mutualFundTotalPnL, 'TWD') }}</span><span v-else>****</span></div>
                                     </div>
                                 </div>
 
                                 <!-- 基金清單 -->
                                 <div class="space-y-3">
                                     <div v-for="fund in mutualFundList" :key="fund.id"
-                                        class="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 flex items-center justify-between gap-4">
-                                        <div class="flex-1 min-w-0">
-                                            <div class="font-bold text-gray-800 dark:text-white truncate">{{ fund.name }}</div>
-                                            <div class="text-xs text-gray-400 mt-0.5">{{ fund.currency }} · {{ fund.purchaseDate || '未填日期' }}<span v-if="fund.note"> · {{ fund.note }}</span></div>
-                                        </div>
-                                        <div class="text-right shrink-0">
-                                            <div class="text-sm font-bold dark:text-white" v-if="showPrivacy">{{ formatCurrency(fund.currentValue, fund.currency) }}</div>
-                                            <div class="text-xs mt-0.5" :class="getPnlClass((fund.currentValue||0)-(fund.costBasis||0))" v-if="showPrivacy">
-                                                {{ formatCurrency((fund.currentValue||0)-(fund.costBasis||0), fund.currency) }}
-                                                <span class="ml-1">({{ fund.costBasis > 0 ? (((fund.currentValue-fund.costBasis)/fund.costBasis)*100).toFixed(1) : '0.0' }}%)</span>
+                                        class="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-3.5 sm:p-4 space-y-2">
+                                        <div class="flex items-start justify-between gap-3">
+                                            <div class="flex-1 min-w-0">
+                                                <div class="flex items-center gap-1.5 flex-wrap">
+                                                    <span class="font-bold text-gray-800 dark:text-white break-words">{{ fund.name }}</span>
+                                                    <span v-if="isAutoTrackedFund(fund)"
+                                                        class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                                                        自動 · {{ fund.cnyesId }}
+                                                    </span>
+                                                    <span v-else
+                                                        class="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-200 dark:bg-gray-600 text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                                                        手動
+                                                    </span>
+                                                </div>
+                                                <div class="text-xs text-gray-400 mt-0.5">
+                                                    {{ fund.currency }} · {{ fund.purchaseDate || '未填日期' }}
+                                                    <span v-if="fund.navDate"> · 淨值日 {{ fund.navDate }}</span>
+                                                    <span v-if="fund.note"> · {{ fund.note }}</span>
+                                                </div>
                                             </div>
-                                            <div v-if="!showPrivacy" class="text-gray-300 dark:text-gray-600">****</div>
+                                            <div class="text-right shrink-0">
+                                                <div class="text-sm font-bold dark:text-white" v-if="showPrivacy">{{ formatCurrency(fund.currentValue, fund.currency) }}</div>
+                                                <div class="text-xs mt-0.5" :class="getPnlClass((fund.currentValue||0)-(fund.costBasis||0))" v-if="showPrivacy">
+                                                    {{ formatCurrency((fund.currentValue||0)-(fund.costBasis||0), fund.currency) }}
+                                                    <span class="ml-0.5">({{ fund.costBasis > 0 ? (((fund.currentValue-fund.costBasis)/fund.costBasis)*100).toFixed(1) : '0.0' }}%)</span>
+                                                </div>
+                                                <div v-if="!showPrivacy" class="text-gray-300 dark:text-gray-600">****</div>
+                                            </div>
                                         </div>
-                                        <div class="flex gap-2 shrink-0">
-                                            <button @click="openMutualFundModal(fund)" class="text-xs bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-2 py-1 rounded hover:bg-blue-200 transition"><i class="fa-solid fa-pen"></i></button>
-                                            <button @click="deleteMutualFund(fund.id)" class="text-xs bg-red-100 dark:bg-red-900/40 text-red-500 px-2 py-1 rounded hover:bg-red-200 transition"><i class="fa-solid fa-trash"></i></button>
+                                        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200/70 dark:border-gray-600/60 text-xs">
+                                            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-gray-500 dark:text-gray-300 font-mono">
+                                                <span v-if="fund.nav > 0">
+                                                    淨值 {{ formatNumber(fund.nav) }}
+                                                    <span v-if="fund.prevNav > 0 && fund.nav !== fund.prevNav" class="ml-1" :class="getPnlClass(fund.nav - fund.prevNav)">
+                                                        {{ fund.nav - fund.prevNav > 0 ? '+' : '' }}{{ (((fund.nav - fund.prevNav) / fund.prevNav) * 100).toFixed(2) }}%
+                                                    </span>
+                                                </span>
+                                                <span v-if="fund.units > 0">單位 {{ formatNumber(fund.units) }}</span>
+                                                <span v-if="!fund.nav && !fund.units" class="text-gray-400 font-sans">編輯綁定代碼與單位數即可自動更新淨值</span>
+                                            </div>
+                                            <div class="flex gap-1.5 shrink-0 ml-auto">
+                                                <button @click="openFundDcaModal(fund)" title="定期定額／加碼"
+                                                    class="text-xs bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-2 py-1 rounded hover:bg-emerald-200 transition font-medium whitespace-nowrap">
+                                                    <i class="fa-solid fa-plus mr-0.5"></i>加碼
+                                                </button>
+                                                <button @click="openMutualFundModal(fund)" class="text-xs bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-2 py-1 rounded hover:bg-blue-200 transition"><i class="fa-solid fa-pen"></i></button>
+                                                <button @click="deleteMutualFund(fund.id)" class="text-xs bg-red-100 dark:bg-red-900/40 text-red-500 px-2 py-1 rounded hover:bg-red-200 transition"><i class="fa-solid fa-trash"></i></button>
+                                            </div>
                                         </div>
                                     </div>
                                     <div v-if="mutualFundList.length === 0" class="text-center py-10 text-gray-400">尚未新增任何基金，點擊右上角「新增基金」開始記錄。</div>
@@ -3248,9 +3291,9 @@
                     </div>
                 </transition>
 
-                <!-- 基金 Modal -->
+                <!-- 基金 新增／編輯 Modal（v6.6.0 支援搜尋綁定鉅亨代碼與單位數） -->
                 <div v-if="showMutualFundModal" class="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
-                    <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+                    <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden max-h-[90vh] flex flex-col">
                         <div class="px-6 py-4 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-800/50">
                             <h3 class="font-bold text-lg dark:text-white flex items-center gap-2">
                                 <i class="fa-solid fa-seedling text-green-500"></i>
@@ -3260,7 +3303,45 @@
                                 <i class="fa-solid fa-times"></i>
                             </button>
                         </div>
-                        <div class="p-6 space-y-4">
+                        <div class="p-6 space-y-4 overflow-y-auto">
+                            <!-- 搜尋綁定鉅亨基金 -->
+                            <div class="bg-gray-50 dark:bg-gray-700/40 rounded-xl p-3 border border-gray-200/70 dark:border-gray-600/60 space-y-2">
+                                <label class="block text-xs font-bold text-gray-600 dark:text-gray-300">
+                                    <i class="fa-solid fa-magnifying-glass mr-1 text-green-600"></i>搜尋基金（自動更新淨值）
+                                </label>
+                                <div class="flex gap-2">
+                                    <input v-model="fundSearchQuery" @keyup.enter="searchCnyesFunds" type="text" placeholder="輸入中文關鍵字，如：安聯台灣科技"
+                                        class="flex-1 min-w-0 border rounded-lg px-3 py-1.5 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
+                                    <button type="button" @click="searchCnyesFunds" :disabled="fundSearching"
+                                        class="shrink-0 px-3 py-1.5 rounded-lg text-sm bg-green-600 text-white hover:bg-green-500 disabled:opacity-50 transition">
+                                        <i v-if="fundSearching" class="fa-solid fa-spinner fa-spin"></i>
+                                        <span v-else>搜尋</span>
+                                    </button>
+                                </div>
+                                <div v-if="fundSearchError" class="text-[11px] text-amber-700 dark:text-amber-400 leading-relaxed">{{ fundSearchError }}</div>
+                                <div v-if="fundSearchResults.length > 0" class="max-h-44 overflow-y-auto divide-y divide-gray-200/70 dark:divide-gray-600 rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800">
+                                    <button v-for="item in fundSearchResults" :key="item.cnyesId" type="button"
+                                        @click="selectSearchedFund(item)"
+                                        class="w-full text-left px-3 py-2 hover:bg-green-50 dark:hover:bg-green-900/20 transition text-xs">
+                                        <div class="font-bold text-gray-800 dark:text-gray-100">{{ item.name }}</div>
+                                        <div class="text-[10px] text-gray-400 mt-0.5 flex flex-wrap gap-x-2">
+                                            <span>{{ item.cnyesId }}</span>
+                                            <span v-if="item.currency">{{ item.currency }}</span>
+                                            <span v-if="item.nav > 0">淨值 {{ formatNumber(item.nav) }}</span>
+                                            <span v-if="item.navDate">({{ item.navDate }})</span>
+                                        </div>
+                                    </button>
+                                </div>
+                                <div v-if="mutualFundForm.cnyesId" class="flex items-center justify-between gap-2 text-[11px] bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 px-2.5 py-1.5 rounded-lg">
+                                    <span class="truncate">
+                                        已綁定 <strong>{{ mutualFundForm.cnyesId }}</strong>
+                                        <span v-if="mutualFundForm.nav > 0"> · 淨值 {{ formatNumber(mutualFundForm.nav) }}</span>
+                                        <span v-if="mutualFundForm.navDate"> ({{ mutualFundForm.navDate }})</span>
+                                    </span>
+                                    <button type="button" @click="clearFundBinding" class="shrink-0 underline font-bold hover:text-red-500">解除</button>
+                                </div>
+                            </div>
+
                             <div>
                                 <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">基金名稱 *</label>
                                 <input v-model="mutualFundForm.name" type="text" placeholder="例：富蘭克林科技基金"
@@ -3276,22 +3357,30 @@
                                     </select>
                                 </div>
                                 <div>
-                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">申購日期</label>
+                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">申購／更新日期</label>
                                     <input v-model="mutualFundForm.purchaseDate" type="date"
                                         class="w-full border rounded-lg px-3 py-2 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
                                 </div>
                             </div>
                             <div class="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">投入成本</label>
-                                    <input v-model="mutualFundForm.costBasis" type="number" placeholder="0"
-                                        class="w-full border rounded-lg px-3 py-2 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
+                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">持有單位數</label>
+                                    <input v-model="mutualFundForm.units" @input="onMutualFundUnitsChange" type="number" step="0.0001" placeholder="綁定後自動乘淨值"
+                                        class="w-full border rounded-lg px-3 py-2 text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
                                 </div>
                                 <div>
-                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">目前市值</label>
-                                    <input v-model="mutualFundForm.currentValue" type="number" placeholder="0"
-                                        class="w-full border rounded-lg px-3 py-2 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
+                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">投入成本</label>
+                                    <input v-model="mutualFundForm.costBasis" type="number" placeholder="0"
+                                        class="w-full border rounded-lg px-3 py-2 text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
                                 </div>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">
+                                    目前市值
+                                    <span v-if="mutualFundForm.cnyesId && Number(mutualFundForm.units) > 0 && Number(mutualFundForm.nav) > 0" class="text-emerald-600 dark:text-emerald-400 ml-1">（已依 單位數 × 淨值 自動計算）</span>
+                                </label>
+                                <input v-model="mutualFundForm.currentValue" type="number" placeholder="0"
+                                    class="w-full border rounded-lg px-3 py-2 text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
                             </div>
                             <div>
                                 <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">備註</label>
@@ -3299,9 +3388,68 @@
                                     class="w-full border rounded-lg px-3 py-2 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-2 focus:ring-green-400">
                             </div>
                         </div>
-                        <div class="px-6 pb-6 flex gap-3 justify-end">
+                        <div class="px-6 pb-6 pt-2 flex gap-3 justify-end">
                             <button @click="showMutualFundModal=false" class="px-4 py-2 rounded-lg text-sm border text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 transition">取消</button>
                             <button @click="saveMutualFund" class="px-5 py-2 rounded-lg text-sm bg-green-600 text-white hover:bg-green-500 transition font-bold">儲存</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 基金 定期定額／加碼 Modal -->
+                <div v-if="showFundDcaModal" class="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+                    <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden">
+                        <div class="px-6 py-4 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center bg-emerald-600 text-white">
+                            <div class="min-w-0">
+                                <h3 class="font-bold flex items-center gap-2"><i class="fa-solid fa-plus-circle"></i>定期定額／加碼</h3>
+                                <p class="text-xs opacity-85 truncate mt-0.5">{{ fundDcaForm.name }}</p>
+                            </div>
+                            <button @click="showFundDcaModal=false" class="text-white/80 hover:text-white"><i class="fa-solid fa-times"></i></button>
+                        </div>
+                        <div class="p-6 space-y-4">
+                            <div class="grid grid-cols-2 gap-3 text-xs bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3">
+                                <div>
+                                    <span class="text-gray-400 block">目前成本</span>
+                                    <span class="font-mono font-bold dark:text-white">{{ formatCurrency(fundDcaForm.currentCost, fundDcaForm.currency) }}</span>
+                                </div>
+                                <div>
+                                    <span class="text-gray-400 block">目前單位數</span>
+                                    <span class="font-mono font-bold dark:text-white">{{ formatNumber(fundDcaForm.currentUnits) }}</span>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">本次投入金額 ({{ fundDcaForm.currency }})</label>
+                                    <input v-model="fundDcaForm.addedCost" type="number" min="0" placeholder="例：3000"
+                                        class="w-full border rounded-lg px-3 py-2 text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                                </div>
+                                <div>
+                                    <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">成交淨值</label>
+                                    <input v-model="fundDcaForm.nav" type="number" step="0.0001" placeholder="淨值"
+                                        class="w-full border rounded-lg px-3 py-2 text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1 flex justify-between items-center">
+                                    <span>本次新增單位數</span>
+                                    <button type="button" @click="estimateFundDcaUnits" class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 underline">依金額÷淨值試算</button>
+                                </label>
+                                <input v-model="fundDcaForm.addedUnits" type="number" step="0.0001" placeholder="留空將自動依金額÷淨值推算"
+                                    class="w-full border rounded-lg px-3 py-2 text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">扣款日期</label>
+                                <input v-model="fundDcaForm.date" type="date"
+                                    class="w-full border rounded-lg px-3 py-2 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+                            </div>
+                            <div v-if="fundDcaPreview" class="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/60 rounded-lg p-3 text-xs space-y-1 font-mono text-emerald-800 dark:text-emerald-200">
+                                <div class="flex justify-between"><span>加碼後成本</span><strong>{{ formatCurrency(fundDcaPreview.costBasis, fundDcaForm.currency) }}</strong></div>
+                                <div class="flex justify-between"><span>加碼後單位數</span><strong>{{ formatNumber(fundDcaPreview.units) }} (+{{ formatNumber(fundDcaPreview.addedUnits) }})</strong></div>
+                                <div class="flex justify-between"><span>更新後市值</span><strong>{{ formatCurrency(fundDcaPreview.currentValue, fundDcaForm.currency) }}</strong></div>
+                            </div>
+                        </div>
+                        <div class="px-6 pb-6 flex gap-3 justify-end">
+                            <button @click="showFundDcaModal=false" class="px-4 py-2 rounded-lg text-sm border text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 transition">取消</button>
+                            <button @click="saveFundDca" class="px-5 py-2 rounded-lg text-sm bg-emerald-600 text-white hover:bg-emerald-500 transition font-bold">確認加碼</button>
                         </div>
                     </div>
                 </div>

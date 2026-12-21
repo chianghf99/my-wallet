@@ -1,0 +1,39 @@
+{
+  "id": "./mytwpay.html",
+  "name": "台灣Pay 收付產生器",
+  "short_name": "台灣Pay",
+  "description": "台灣Pay TWQR 轉帳/繳費 QR、收款資訊卡、帳單 QR 反解與超商三段式條碼",
+  "lang": "zh-TW",
+  "start_url": "./mytwpay.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#111827",
+  "theme_color": "#065f46",
+  "icons": [
+    {
+      "src": "icons/twpay/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/twpay/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/twpay/icon-192-maskable.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/twpay/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

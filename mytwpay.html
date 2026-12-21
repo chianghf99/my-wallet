@@ -1,0 +1,1983 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <!-- Content-Security-Policy：
+         本頁預設免鎖、免登入就能使用，所有 QR/條碼/反解都在本機運算。
+         connect-src 只放行 'self' 與 Firebase 端點（供選用 Google 雲端同步），
+         media-src 放行鏡頭掃碼，img-src 放行 data:/blob:（Canvas 輸出與圖片上傳）。 -->
+    <meta http-equiv="Content-Security-Policy" content="
+        default-src 'self';
+        script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.gstatic.com https://apis.google.com;
+        style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com;
+        font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com;
+        img-src 'self' data: blob: https://lh3.googleusercontent.com;
+        media-src 'self' blob:;
+        connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com;
+        frame-src https://stock-portfolio-df6dd.firebaseapp.com https://accounts.google.com https://apis.google.com;
+        worker-src 'self' blob:;
+        manifest-src 'self';
+        object-src 'none';
+        base-uri 'self';
+        form-action 'none'
+    ">
+    <title>台灣Pay 收付產生器 | My Wallet</title>
+    <link rel="manifest" href="./manifest-twpay.webmanifest">
+    <meta name="theme-color" content="#065f46">
+    <link rel="icon" type="image/png" sizes="32x32" href="./icons/twpay/favicon-32.png">
+    <link rel="apple-touch-icon" href="./icons/twpay/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="台灣Pay">
+
+    <!-- Vue 3 & 本地 Tailwind（與全站一致，不走無 SRI 的 Play CDN） -->
+    <script src="https://unpkg.com/vue@3.5.40/dist/vue.global.js"
+        integrity="sha384-xZGBZ8/+QRtMg/kJMPyo4v1otVc8kxjAeiKnaCg+yBlIxeE+11fWfYLJAM6BdWbc" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="vendor/tailwind-3.4.17.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        brand: '#10b981',
+                        brandDark: '#059669',
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
+        integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous" referrerpolicy="no-referrer">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <!-- QR 產生 / 超商條碼 / QR 反解（皆鎖版本並附 SRI；注意 jsQR 使用原始 dist/jsQR.js 而非 .min.js） -->
+    <script src="https://unpkg.com/qrcode-generator@1.4.4/qrcode.js"
+        integrity="sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"
+        integrity="sha384-Kk5SjBOKprEnGfyBWfD2zROFd1Cu8kwOXxG2GIhYPcoDL2rBJS9P8Ud1ZMy4412a" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"
+        integrity="sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+    <!-- Firebase v9 Compat（供選用 Google 雲端同步） -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"
+        integrity="sha384-ViccRjS0k/lvYsrtaKXk+ES61/4PAZlFI/mPHmLC1YWzK0AIbXbI5ZXDzcm3F8gH" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"
+        integrity="sha384-+/4lqMnmLqwbdHXshvGDmBTeWlNoPRdjXi4ZsiBj10EhQXaTBe3RF5JZktdSjug6" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"
+        integrity="sha384-7TetnPNdXXu6qURzIEXWCwpXedGGBJSXIR5Cv0gOWTB34UD5TxPHx33PhjA6wFQ3" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+    <style>
+        [v-cloak] { display: none; }
+        :root {
+            --glass-bg: rgba(255, 255, 255, 0.82);
+            --glass-border: rgba(15, 23, 42, 0.08);
+            --glass-blur: blur(16px);
+        }
+        .dark {
+            --glass-bg: rgba(30, 41, 59, 0.78);
+            --glass-border: rgba(255, 255, 255, 0.09);
+        }
+        body {
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            background-color: #f1f5f9;
+            background-image:
+                radial-gradient(circle at 12% 16%, rgba(16, 185, 129, 0.12) 0%, transparent 420px),
+                radial-gradient(circle at 88% 82%, rgba(5, 150, 105, 0.10) 0%, transparent 420px);
+            background-attachment: fixed;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .dark body {
+            background-color: #0b1120;
+            background-image:
+                radial-gradient(circle at 12% 16%, rgba(16, 185, 129, 0.14) 0%, transparent 420px),
+                radial-gradient(circle at 88% 82%, rgba(52, 211, 153, 0.08) 0%, transparent 420px);
+        }
+        .glass {
+            background-color: var(--glass-bg);
+            backdrop-filter: var(--glass-blur);
+            -webkit-backdrop-filter: var(--glass-blur);
+            border: 1px solid var(--glass-border);
+        }
+        .field {
+            width: 100%;
+            padding: 0.65rem 0.9rem;
+            border-radius: 0.75rem;
+            border: 1px solid rgba(148, 163, 184, 0.35);
+            background-color: rgba(255, 255, 255, 0.9);
+            color: #0f172a;
+            outline: none;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .dark .field {
+            background-color: rgba(15, 23, 42, 0.75);
+            border-color: rgba(148, 163, 184, 0.22);
+            color: #f1f5f9;
+        }
+        .field:focus {
+            border-color: #10b981;
+            box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+        }
+        input[type="number"]::-webkit-inner-spin-button,
+        input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        .safe-bottom { padding-bottom: max(1.5rem, env(safe-area-inset-bottom)); }
+        @keyframes toast-in {
+            from { transform: translate(-50%, -18px); opacity: 0; }
+            to { transform: translate(-50%, 0); opacity: 1; }
+        }
+        .toast-animate { animation: toast-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .barcode-svg svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; }
+    </style>
+</head>
+<body class="text-slate-800 dark:text-slate-100 min-h-screen transition-colors duration-300 safe-bottom">
+
+<div id="app" v-cloak>
+    <!-- Toast 通知 -->
+    <div v-if="toast.message"
+         class="fixed top-5 left-1/2 -translate-x-1/2 z-[20000] px-5 py-2.5 rounded-full text-xs font-bold shadow-xl backdrop-blur-md border border-white/10 flex items-center gap-2 toast-animate max-w-[90vw]"
+         :class="toast.type === 'error' ? 'bg-rose-600/95 text-white' : 'bg-slate-900/90 text-white'">
+        <i :class="toast.type === 'error' ? 'fas fa-exclamation-circle text-rose-200' : 'fas fa-check-circle text-emerald-400'"></i>
+        <span class="truncate">{{ toast.message }}</span>
+    </div>
+
+    <!-- 頂部導覽列 -->
+    <header class="sticky top-0 z-40 glass border-b border-slate-200/70 dark:border-slate-800">
+        <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+                <a href="./" class="w-9 h-9 rounded-xl glass flex items-center justify-center text-slate-500 hover:text-emerald-500 transition-colors shrink-0" title="回到首頁">
+                    <i class="fas fa-home"></i>
+                </a>
+                <div class="flex items-center gap-2 min-w-0">
+                    <div class="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <i class="fas fa-qrcode"></i>
+                    </div>
+                    <h1 class="text-base sm:text-lg font-extrabold tracking-tight truncate">台灣Pay 收付產生器</h1>
+                    <button @click="showChangelog = true"
+                            class="hidden sm:inline-block bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-[10px] font-black px-2 py-0.5 rounded-md border border-emerald-200/60 dark:border-emerald-800/60 hover:bg-emerald-100 transition-colors">
+                        {{ changelog[0].version }}
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
+                <!-- 管理常用帳號 -->
+                <button @click="openManage('accounts')"
+                        class="px-3 py-1.5 rounded-xl glass text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 flex items-center gap-1.5 transition-colors">
+                    <i class="fas fa-bookmark"></i>
+                    <span class="hidden sm:inline">管理帳號</span>
+                    <span class="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px]">{{ savedAccounts.length }}</span>
+                </button>
+
+                <!-- 選用 Google 雲端同步 -->
+                <button v-if="!user" @click="signInGoogle"
+                        class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
+                        title="登入 Google 以跨裝置同步常用帳號與自訂模板">
+                    <i class="fab fa-google"></i>
+                    <span class="hidden sm:inline">雲端同步</span>
+                </button>
+                <button v-else @click="signOutGoogle"
+                        class="px-2.5 py-1.5 rounded-xl glass text-xs font-bold flex items-center gap-2 hover:border-rose-400/50 transition-colors"
+                        :title="`已同步（${user.email || ''}），點擊登出`">
+                    <span class="w-2 h-2 rounded-full shrink-0"
+                          :class="syncStatus === 'syncing' ? 'bg-amber-400 animate-pulse' : syncStatus === 'error' ? 'bg-rose-500' : 'bg-emerald-400'"></span>
+                    <img v-if="user.photoURL" :src="user.photoURL" alt="" class="w-5 h-5 rounded-full">
+                    <span class="hidden md:inline max-w-[100px] truncate">{{ user.displayName || '已登入' }}</span>
+                </button>
+
+                <!-- 深淺色切換 -->
+                <button @click="toggleTheme"
+                        class="w-9 h-9 rounded-xl glass flex items-center justify-center text-slate-600 dark:text-amber-400 hover:text-emerald-500 transition-colors"
+                        title="切換深淺色主題">
+                    <i :class="isDark ? 'fas fa-sun' : 'fas fa-moon'"></i>
+                </button>
+            </div>
+        </div>
+
+        <!-- 四大分頁 -->
+        <div class="max-w-6xl mx-auto px-4 pb-2.5">
+            <nav class="grid grid-cols-4 gap-1.5 bg-slate-200/70 dark:bg-slate-800/70 p-1 rounded-2xl">
+                <button v-for="t in tabs" :key="t.id" @click="switchTab(t.id)"
+                        class="py-2 px-1 sm:px-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all"
+                        :class="activeTab === t.id
+                            ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
+                    <i :class="t.icon"></i>
+                    <span class="truncate">{{ t.label }}</span>
+                </button>
+            </nav>
+        </div>
+    </header>
+
+    <main class="max-w-6xl mx-auto px-4 py-5 space-y-5">
+        <!-- 常用帳號快捷列（在轉帳與繳費頁顯示） -->
+        <section v-if="activeTab === 'transfer' || activeTab === 'fee'" class="glass rounded-2xl p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div class="flex items-center gap-2">
+                    <i class="fas fa-bolt text-emerald-500 text-sm"></i>
+                    <h2 class="text-sm font-extrabold">常用帳號快捷</h2>
+                    <span v-if="!user" class="text-[11px] text-slate-400">（存於本機，登入可雲端同步）</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    <button v-for="tag in filterTags" :key="tag" @click="activeTag = tag"
+                            class="px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors"
+                            :class="activeTag === tag
+                                ? 'bg-emerald-500 text-white'
+                                : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-500/15'">
+                        {{ tag }}
+                    </button>
+                </div>
+            </div>
+
+            <div v-if="filteredAccounts.length === 0" class="text-xs text-slate-400 py-2">
+                尚無符合條件的常用帳號 —— 填寫下方表單後按「存為常用帳號」，下次點一下就能秒開收款 QR。
+            </div>
+            <div v-else class="flex gap-2.5 overflow-x-auto pb-1">
+                <button v-for="acc in filteredAccounts" :key="acc.id" @click="applyAccount(acc)"
+                        class="shrink-0 text-left px-3.5 py-2.5 rounded-xl border transition-all min-w-[160px] max-w-[230px]"
+                        :class="selectedAccountId === acc.id
+                            ? 'bg-emerald-500/10 border-emerald-500/60 shadow-sm'
+                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-700/80 hover:border-emerald-400/60'">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <span class="text-xs font-extrabold truncate">{{ acc.label || acc.memo || acc.bankCode }}</span>
+                        <span class="text-[10px] font-black px-1.5 py-0.5 rounded shrink-0"
+                              :class="acc.type === 'fee' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'">
+                            {{ acc.type === 'fee' ? '繳' : '轉' }}
+                        </span>
+                    </div>
+                    <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {{ acc.bankCode }} · {{ shortMask(acc.account) }}
+                    </div>
+                    <div v-if="acc.amount" class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                        NT$ {{ formatMoney(acc.amount) }}
+                    </div>
+                </button>
+            </div>
+        </section>
+
+        <!-- ===== Tab 1 & 2：轉帳 / 繳費表單 + 右側資訊卡 ===== -->
+        <section v-if="activeTab === 'transfer' || activeTab === 'fee'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- 左側輸入表單 -->
+            <div class="lg:col-span-6 glass rounded-2xl p-5 space-y-4">
+                <!-- 一般轉帳表單 -->
+                <template v-if="activeTab === 'transfer'">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-base font-extrabold flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                            一般轉帳 QR（TWQR 02）
+                        </h2>
+                        <button @click="resetTransferForm" class="text-xs font-bold text-slate-400 hover:text-rose-500 transition-colors">
+                            <i class="fas fa-eraser mr-1"></i>清除
+                        </button>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">銀行代碼 <span class="text-rose-500">*</span></label>
+                        <input type="text" v-model="transferForm.bankInput" list="twpay-banks" class="field" placeholder="例：822 或輸入銀行名稱搜尋">
+                        <datalist id="twpay-banks">
+                            <option v-for="b in banks" :key="b.code" :value="`${b.code} ${b.name}`"></option>
+                        </datalist>
+                        <p v-if="resolvedTransferBankName" class="text-xs text-emerald-600 dark:text-emerald-400 font-bold mt-1">
+                            <i class="fas fa-university mr-1"></i>{{ resolvedTransferBankName }}
+                        </p>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">收款帳號 <span class="text-rose-500">*</span></label>
+                        <input type="text" v-model="transferForm.account" inputmode="numeric" maxlength="24" class="field font-mono" placeholder="可含空白或 -，自動補滿 16 碼">
+                        <p v-if="paddedAccountPreview" class="text-[11px] font-mono text-slate-400 mt-1">
+                            TWQR 16 碼：{{ paddedAccountPreview }}
+                        </p>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <div class="flex items-center justify-between mb-1">
+                                <label class="text-xs font-bold text-slate-500 dark:text-slate-400">轉帳金額（選填）</label>
+                                <button v-if="transferForm.amount" @click="transferForm.amount = ''" class="text-[11px] text-slate-400 hover:text-rose-500">留空自填</button>
+                            </div>
+                            <input type="number" v-model="transferForm.amount" min="1" max="2000000" inputmode="numeric" class="field font-mono" placeholder="留空由對方填寫">
+                            <p v-if="transferForm.amount" class="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 font-bold">
+                                NT$ {{ formatMoney(transferForm.amount) }}
+                            </p>
+                        </div>
+                        <div>
+                            <div class="flex items-center justify-between mb-1">
+                                <label class="text-xs font-bold text-slate-500 dark:text-slate-400">備註（選填）</label>
+                                <span class="text-[11px]" :class="transferForm.memo.length > 19 ? 'text-rose-500 font-bold' : 'text-slate-400'">{{ transferForm.memo.length }}/19</span>
+                            </div>
+                            <input type="text" v-model="transferForm.memo" maxlength="19" class="field" placeholder="例：3月管理費">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">卡片標題／常用名稱（選填）</label>
+                            <input type="text" v-model="transferForm.label" maxlength="24" class="field" placeholder="例：社區管理費">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">分類標籤</label>
+                            <select v-model="transferForm.tag" class="field">
+                                <option value="繳費管理費">繳費管理費</option>
+                                <option value="個人收款">個人收款</option>
+                                <option value="親友">親友</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap gap-2 pt-2">
+                        <button @click="generateTransferQR" class="flex-1 min-w-[140px] py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-sm active:scale-[0.98] transition-all">
+                            <i class="fas fa-qrcode mr-1.5"></i>產生 QR Code
+                        </button>
+                        <button @click="saveCurrentAsAccount" class="py-2.5 px-4 rounded-xl glass border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-bold text-sm hover:bg-emerald-500/10 transition-colors">
+                            <i class="fas fa-bookmark mr-1.5"></i>存為常用
+                        </button>
+                    </div>
+                </template>
+
+                <!-- 繳費表單 -->
+                <template v-else>
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-base font-extrabold flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
+                            帳單繳費 QR（TWQR 03）
+                        </h2>
+                        <button @click="resetFeeForm" class="text-xs font-bold text-slate-400 hover:text-rose-500 transition-colors">
+                            <i class="fas fa-eraser mr-1"></i>清除
+                        </button>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">繳費項目 <span class="text-rose-500">*</span></label>
+                        <select v-model="feeForm.templateId" class="field">
+                            <option value="">請選擇繳費單位</option>
+                            <optgroup v-if="customTemplates.length" label="★ 自訂模板（由掃碼反解建立）">
+                                <option v-for="tpl in customTemplates" :key="tpl.id" :value="tpl.id">
+                                    {{ tpl.label }}
+                                </option>
+                            </optgroup>
+                            <optgroup label="信用卡帳單">
+                                <option v-for="tpl in builtinByCategory('信用卡帳單')" :key="tpl.id" :value="tpl.id">
+                                    {{ tpl.label }}（{{ tpl.feeNote }}）
+                                </option>
+                            </optgroup>
+                            <optgroup label="公用事業">
+                                <option v-for="tpl in builtinByCategory('公用事業')" :key="tpl.id" :value="tpl.id">
+                                    {{ tpl.label }}（{{ tpl.feeNote }}）
+                                </option>
+                            </optgroup>
+                            <optgroup label="政府保險">
+                                <option v-for="tpl in builtinByCategory('政府保險')" :key="tpl.id" :value="tpl.id">
+                                    {{ tpl.label }}（{{ tpl.feeNote }}）
+                                </option>
+                            </optgroup>
+                        </select>
+                        <div v-if="selectedFeeTemplate" class="mt-2 p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 space-y-0.5">
+                            <div><i class="fas fa-info-circle mr-1"></i>{{ selectedFeeTemplate.hint }}</div>
+                            <div v-if="selectedFeeTemplate.feeNote" class="text-[11px] opacity-80">手續費參考：{{ selectedFeeTemplate.feeNote }}</div>
+                        </div>
+                    </div>
+
+                    <!-- 身分證英轉數小幫手 -->
+                    <div class="rounded-xl border border-slate-200/80 dark:border-slate-700/80 overflow-hidden">
+                        <button type="button" @click="showRocHelper = !showRocHelper"
+                                class="w-full px-3.5 py-2 flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100/70 dark:bg-slate-800/50">
+                            <span><i class="fas fa-id-card mr-1.5 text-emerald-500"></i>身分證英轉數小幫手（不存檔）</span>
+                            <i :class="showRocHelper ? 'fas fa-chevron-up' : 'fas fa-chevron-down'"></i>
+                        </button>
+                        <div v-if="showRocHelper" class="p-3 space-y-2 text-xs">
+                            <div class="flex gap-2">
+                                <input type="text" v-model="rocIdInput" maxlength="10" class="field font-mono py-1.5 text-xs uppercase" placeholder="例：A123456789">
+                                <button type="button" @click="applyRocId('')" class="shrink-0 px-3 rounded-xl bg-emerald-500 text-white font-bold">套用</button>
+                            </div>
+                            <div class="flex flex-wrap gap-1.5">
+                                <button type="button" @click="applyRocId('316')" class="px-2 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 hover:bg-emerald-500/20">新光 316+</button>
+                                <button type="button" @click="applyRocId('529')" class="px-2 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 hover:bg-emerald-500/20">遠東 529+</button>
+                                <button type="button" @click="applyRocId('00598')" class="px-2 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 hover:bg-emerald-500/20">永豐 00598+</button>
+                            </div>
+                            <p v-if="rocIdDigitsPreview" class="font-mono text-emerald-600 dark:text-emerald-400">轉換結果：{{ rocIdDigitsPreview }}</p>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">銷帳編號 <span class="text-rose-500">*</span></label>
+                        <input type="text" v-model="feeForm.accountNo" maxlength="24" class="field font-mono uppercase" placeholder="請輸入帳單銷帳編號或卡號">
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">繳費金額 <span class="text-rose-500">*</span></label>
+                            <input type="number" v-model="feeForm.amount" min="1" max="9999999" inputmode="numeric" class="field font-mono" placeholder="例：1280">
+                        </div>
+                        <div>
+                            <div class="flex items-center justify-between mb-1">
+                                <label class="text-xs font-bold text-slate-500 dark:text-slate-400">備註（選填）</label>
+                                <span class="text-[11px] text-slate-400">{{ feeForm.memo.length }}/19</span>
+                            </div>
+                            <input type="text" v-model="feeForm.memo" maxlength="19" class="field" placeholder="例：10月帳單">
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">常用名稱（選填）</label>
+                        <input type="text" v-model="feeForm.label" maxlength="24" class="field" placeholder="例：家裡水費">
+                    </div>
+
+                    <div class="flex flex-wrap gap-2 pt-2">
+                        <button @click="generateFeeQR" class="flex-1 min-w-[140px] py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-sm active:scale-[0.98] transition-all">
+                            <i class="fas fa-qrcode mr-1.5"></i>產生繳費 QR
+                        </button>
+                        <button @click="saveCurrentAsAccount" class="py-2.5 px-4 rounded-xl glass border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-bold text-sm hover:bg-emerald-500/10 transition-colors">
+                            <i class="fas fa-bookmark mr-1.5"></i>存為常用
+                        </button>
+                    </div>
+                </template>
+
+                <p v-if="formError" class="text-xs font-bold text-rose-500 flex items-center gap-1.5">
+                    <i class="fas fa-exclamation-triangle"></i>{{ formError }}
+                </p>
+            </div>
+
+            <!-- 右側 QR / Canvas 收款資訊卡預覽 -->
+            <div class="lg:col-span-6 glass rounded-2xl p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="inline-flex bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-xl text-xs font-bold">
+                        <button @click="qrViewMode = 'card'" class="px-3 py-1 rounded-lg transition-all"
+                                :class="qrViewMode === 'card' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500'">
+                            <i class="fas fa-id-card mr-1"></i>收款資訊卡
+                        </button>
+                        <button @click="qrViewMode = 'raw'" class="px-3 py-1 rounded-lg transition-all"
+                                :class="qrViewMode === 'raw' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500'">
+                            <i class="fas fa-qrcode mr-1"></i>純 QR Code
+                        </button>
+                    </div>
+
+                    <div v-if="qrViewMode === 'card'" class="flex items-center gap-2 text-[11px] font-bold">
+                        <button @click="cardMaskMode = cardMaskMode === 'full' ? 'last5' : 'full'"
+                                class="px-2.5 py-1 rounded-lg glass hover:border-emerald-400/60 transition-colors"
+                                title="切換帳號顯示完整或僅末五碼">
+                            <i :class="cardMaskMode === 'last5' ? 'fas fa-eye-slash text-emerald-500' : 'fas fa-eye text-slate-500'" class="mr-1"></i>
+                            {{ cardMaskMode === 'last5' ? '末五碼遮罩' : '完整帳號' }}
+                        </button>
+                        <button @click="cardStyle = cardStyle === 'light' ? 'dark' : 'light'"
+                                class="px-2.5 py-1 rounded-lg glass hover:border-emerald-400/60 transition-colors">
+                            <i :class="cardStyle === 'dark' ? 'fas fa-moon text-indigo-400' : 'fas fa-sun text-amber-500'" class="mr-1"></i>
+                            {{ cardStyle === 'dark' ? '深色卡' : '白卡' }}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 尚未產碼提示 -->
+                <div v-if="!qrResult" class="py-16 text-center text-slate-400 space-y-2 border-2 border-dashed border-slate-300/70 dark:border-slate-700/70 rounded-2xl">
+                    <i class="fas fa-qrcode text-4xl opacity-40"></i>
+                    <p class="text-sm font-bold">填寫左側資料後自動產生 QR Code</p>
+                    <p class="text-xs opacity-80">所有編碼與圖片皆在瀏覽器本機運算，不會上傳任何帳號資訊</p>
+                </div>
+
+                <!-- 已產碼畫面 -->
+                <div v-else class="space-y-4">
+                    <div class="flex justify-center">
+                        <canvas ref="cardCanvas"
+                                v-show="qrViewMode === 'card'"
+                                class="w-full max-w-[340px] rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-700"></canvas>
+                        <div v-show="qrViewMode === 'raw'" class="bg-white p-4 rounded-2xl shadow-lg border border-slate-200">
+                            <canvas ref="rawQrCanvas" class="w-[240px] h-[240px] block"></canvas>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-2">
+                        <button @click="shareQrImage" class="py-2.5 px-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors">
+                            <i class="fas fa-share-nodes"></i>分享圖片
+                        </button>
+                        <button @click="downloadQrImage" class="py-2.5 px-2 rounded-xl glass border border-slate-300/70 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 hover:border-emerald-400/70 transition-colors">
+                            <i class="fas fa-download"></i>下載 PNG
+                        </button>
+                        <button @click="copyQrImage" class="py-2.5 px-2 rounded-xl glass border border-slate-300/70 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 hover:border-emerald-400/70 transition-colors">
+                            <i class="fas fa-copy"></i>複製圖片
+                        </button>
+                    </div>
+
+                    <!-- 原始 TWQR 字串折疊檢視 -->
+                    <div class="rounded-xl border border-slate-200/70 dark:border-slate-700/70 overflow-hidden">
+                        <button type="button" @click="showRawPayload = !showRawPayload"
+                                class="w-full px-3 py-2 flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100/70 dark:bg-slate-800/50">
+                            <span>原始編碼字串（TWQRP）</span>
+                            <i :class="showRawPayload ? 'fas fa-chevron-up' : 'fas fa-chevron-down'"></i>
+                        </button>
+                        <div v-if="showRawPayload" class="p-3 bg-slate-50 dark:bg-slate-900/70 space-y-2">
+                            <div class="font-mono text-[11px] break-all text-slate-600 dark:text-slate-300 select-all">{{ qrResult.payload }}</div>
+                            <button @click="copyText(qrResult.payload, '已複製 TWQRP 字串')"
+                                    class="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-[11px] font-bold hover:bg-emerald-500/20">
+                                <i class="fas fa-copy mr-1"></i>複製字串
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ===== Tab 3：反解帳單 QR（擴充自訂模板） ===== -->
+        <section v-else-if="activeTab === 'decode'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div class="lg:col-span-6 glass rounded-2xl p-5 space-y-4">
+                <div>
+                    <h2 class="text-base font-extrabold flex items-center gap-2">
+                        <i class="fas fa-magnifying-glass text-emerald-500"></i>
+                        反解帳單 / 轉帳 QR Code
+                    </h2>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        掃描或上傳任何支援台灣Pay 的帳單 QR，自動拆解 <code class="font-mono">D3 / D11 / D15</code> 等參數，一鍵存為自訂繳費模板。
+                    </p>
+                </div>
+
+                <!-- 上傳 / 拖放 / 貼圖區 -->
+                <div @dragover.prevent="isDragOver = true"
+                     @dragleave.prevent="isDragOver = false"
+                     @drop.prevent="handleDropImage"
+                     @click="$refs.qrFileInput.click()"
+                     class="cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition-all"
+                     :class="isDragOver ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-300 dark:border-slate-700 hover:border-emerald-400'">
+                    <input ref="qrFileInput" type="file" accept="image/*" class="hidden" @change="handleFileInput">
+                    <i class="fas fa-image text-3xl text-emerald-500 mb-2"></i>
+                    <p class="text-sm font-bold">點擊上傳 QR 圖片／帳單截圖</p>
+                    <p class="text-xs text-slate-400 mt-1">支援拖放圖片，或直接按 <kbd class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono">Ctrl+V</kbd> / <kbd class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono">⌘V</kbd> 貼上截圖</p>
+                </div>
+
+                <!-- 鏡頭掃描 -->
+                <div class="space-y-2">
+                    <button @click="toggleCamera"
+                            class="w-full py-2.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                            :class="cameraActive ? 'bg-rose-500 hover:bg-rose-600 text-white' : 'bg-emerald-500 hover:bg-emerald-600 text-white'">
+                        <i :class="cameraActive ? 'fas fa-stop' : 'fas fa-camera'"></i>
+                        {{ cameraActive ? '關閉鏡頭掃描' : '開啟鏡頭直接掃描 QR' }}
+                    </button>
+                    <div v-show="cameraActive" class="relative rounded-2xl overflow-hidden bg-black aspect-video">
+                        <video ref="cameraVideo" class="w-full h-full object-cover" playsinline muted></video>
+                        <div class="absolute inset-0 border-4 border-emerald-400/50 m-8 rounded-2xl pointer-events-none"></div>
+                    </div>
+                </div>
+
+                <!-- 手動貼上文字 -->
+                <div class="space-y-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                    <label class="block text-xs font-bold text-slate-500 dark:text-slate-400">或貼上 TWQRP:// 內容／含 TWQRP 的網址</label>
+                    <textarea v-model="decodeTextInput" rows="3" class="field font-mono text-xs" placeholder="TWQRP://... 或 https://..."></textarea>
+                    <button @click="parseDecodeInput(decodeTextInput)"
+                            class="px-4 py-2 rounded-xl glass border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 text-xs font-bold hover:bg-emerald-500/10">
+                        <i class="fas fa-code mr-1.5"></i>解析文字
+                    </button>
+                </div>
+
+                <p v-if="decodeError" class="text-xs font-bold text-rose-500 flex items-center gap-1.5">
+                    <i class="fas fa-exclamation-triangle"></i>{{ decodeError }}
+                </p>
+            </div>
+
+            <!-- 解析結果預覽 -->
+            <div class="lg:col-span-6 glass rounded-2xl p-5 space-y-4">
+                <h3 class="text-sm font-extrabold">解析結果</h3>
+
+                <div v-if="!decoded" class="py-16 text-center text-slate-400 border-2 border-dashed border-slate-300/70 dark:border-slate-700/70 rounded-2xl">
+                    <i class="fas fa-wave-square text-3xl opacity-40 mb-2"></i>
+                    <p class="text-sm font-bold">尚未解析任何 QR Code</p>
+                </div>
+
+                <div v-else class="space-y-4">
+                    <div class="grid grid-cols-2 gap-2.5 text-xs">
+                        <div class="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/70">
+                            <div class="text-slate-400 mb-0.5">交易類型</div>
+                            <div class="font-extrabold text-emerald-600 dark:text-emerald-400">{{ decoded.txnTypeLabel }}（{{ decoded.txnType }}）</div>
+                        </div>
+                        <div class="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/70">
+                            <div class="text-slate-400 mb-0.5">銀行／代理行</div>
+                            <div class="font-extrabold truncate">{{ decoded.bankCode }} {{ decoded.bankName }}</div>
+                        </div>
+                        <div class="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 col-span-2">
+                            <div class="text-slate-400 mb-0.5">收款／單位名稱</div>
+                            <div class="font-extrabold break-all">{{ decoded.title }}</div>
+                        </div>
+                        <div class="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/70">
+                            <div class="text-slate-400 mb-0.5">帳號 / 銷帳編號</div>
+                            <div class="font-mono font-bold break-all">{{ decoded.accountNo || '（無）' }}</div>
+                        </div>
+                        <div class="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/70">
+                            <div class="text-slate-400 mb-0.5">金額</div>
+                            <div class="font-mono font-bold">{{ decoded.amount !== null ? `NT$ ${formatMoney(decoded.amount)}` : '（由付款方輸入）' }}</div>
+                        </div>
+                        <div v-if="decoded.wrapperPrefix" class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 col-span-2">
+                            <div class="text-amber-700 dark:text-amber-400 mb-0.5">偵測到外層網址 Wrapper（{{ decoded.wrapperType }}）</div>
+                            <div class="font-mono text-[11px] break-all">{{ decoded.wrapperPrefix }}</div>
+                        </div>
+                    </div>
+
+                    <!-- 繳費類：存為自訂模板 -->
+                    <div v-if="decoded.templateDraft" class="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/5 space-y-3">
+                        <div class="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
+                            <i class="fas fa-plus-circle mr-1"></i>存為自訂繳費模板
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-500 mb-1">模板顯示名稱</label>
+                                <input type="text" v-model="draftMeta.label" class="field py-1.5 text-xs" placeholder="例：XX社區管理費">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-500 mb-1">輸入提示</label>
+                                <input type="text" v-model="draftMeta.hint" class="field py-1.5 text-xs" placeholder="例：輸入銷帳編號">
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <button @click="saveDecodedTemplate(true)" class="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold">
+                                <i class="fas fa-save mr-1"></i>儲存並帶入繳費頁
+                            </button>
+                            <button @click="saveDecodedTemplate(false)" class="py-2 px-3 rounded-xl glass text-xs font-bold hover:border-emerald-400">
+                                僅儲存模板
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 轉帳類：帶入 / 存為常用 -->
+                    <div v-else-if="decoded.accountDraft" class="flex flex-wrap gap-2">
+                        <button @click="useDecodedTransfer" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold">
+                            <i class="fas fa-arrow-right mr-1"></i>帶入轉帳頁
+                        </button>
+                        <button @click="saveDecodedAccount" class="py-2.5 px-3 rounded-xl glass border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
+                            <i class="fas fa-bookmark mr-1"></i>存為常用帳號
+                        </button>
+                    </div>
+
+                    <!-- 完整 D 參數表 -->
+                    <div class="rounded-xl border border-slate-200/70 dark:border-slate-700/70 overflow-hidden">
+                        <div class="px-3 py-2 bg-slate-100/80 dark:bg-slate-800/60 text-[11px] font-bold text-slate-500">完整參數明細</div>
+                        <div class="max-h-56 overflow-y-auto divide-y divide-slate-200/60 dark:divide-slate-800 text-xs">
+                            <div v-for="(val, key) in decoded.params" :key="key" class="px-3 py-1.5 flex gap-3">
+                                <span class="font-mono font-bold text-emerald-600 dark:text-emerald-400 w-10 shrink-0">{{ key }}</span>
+                                <span class="font-mono break-all text-slate-700 dark:text-slate-300">{{ val }}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ===== Tab 4：超商三段式條碼 ===== -->
+        <section v-else-if="activeTab === 'cvs'" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div class="lg:col-span-5 glass rounded-2xl p-5 space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-base font-extrabold flex items-center gap-2">
+                        <i class="fas fa-barcode text-emerald-500"></i>
+                        超商三段式繳費條碼
+                    </h2>
+                    <button @click="resetCvsForm" class="text-xs font-bold text-slate-400 hover:text-rose-500">
+                        <i class="fas fa-eraser mr-1"></i>清除
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">代收期限（6 碼）</label>
+                        <input type="text" v-model="cvsForm.dueDate" maxlength="6" inputmode="numeric" class="field font-mono" placeholder="991231">
+                        <p class="text-[11px] text-slate-400 mt-1">民國後兩碼 + MMDD</p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">繳費代碼（3 碼）<span class="text-rose-500">*</span></label>
+                        <input type="text" v-model="cvsForm.feeCode" maxlength="3" class="field font-mono uppercase" placeholder="例：C72">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">銷帳編號（16 碼英數）<span class="text-rose-500">*</span></label>
+                    <input type="text" v-model="cvsForm.accNo" maxlength="16" class="field font-mono uppercase" placeholder="16 位英數字">
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">帳單年期別（4 碼）<span class="text-rose-500">*</span></label>
+                        <input type="text" v-model="cvsForm.period" maxlength="4" class="field font-mono uppercase" placeholder="例：0808">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-500 dark:text-slate-400 mb-1">金額（1~30,000）<span class="text-rose-500">*</span></label>
+                        <input type="number" v-model="cvsForm.amount" min="1" max="30000" inputmode="numeric" class="field font-mono" placeholder="例：1500">
+                    </div>
+                </div>
+
+                <button @click="generateCvs" class="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-sm transition-colors">
+                    <i class="fas fa-barcode mr-1.5"></i>產生三段式條碼
+                </button>
+
+                <p v-if="cvsError" class="text-xs font-bold text-rose-500 flex items-center gap-1.5">
+                    <i class="fas fa-exclamation-triangle"></i>{{ cvsError }}
+                </p>
+            </div>
+
+            <div class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2">
+                    <h3 class="text-sm font-extrabold">Code 39 條碼預覽</h3>
+                    <button v-if="cvsResult" @click="downloadCvsPng"
+                            class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                        <i class="fas fa-download"></i>下載長圖 (PNG)
+                    </button>
+                </div>
+
+                <div v-if="!cvsResult" class="py-16 text-center text-slate-400 border-2 border-dashed border-slate-300/70 dark:border-slate-700/70 rounded-2xl">
+                    <i class="fas fa-barcode text-4xl opacity-40 mb-2"></i>
+                    <p class="text-sm font-bold">填寫左側欄位後自動計算 Mod 11 檢核碼並產生條碼</p>
+                </div>
+
+                <div v-else class="space-y-4">
+                    <div class="bg-white text-slate-900 rounded-2xl p-5 shadow-md space-y-5 border border-slate-200">
+                        <div class="text-center text-rose-600 font-extrabold text-sm">* 本條碼繳費後不須回收 *</div>
+                        <div class="barcode-svg text-center space-y-1">
+                            <svg ref="barcode1"></svg>
+                            <div class="font-mono text-sm tracking-widest font-bold">{{ cvsResult.display1 }}</div>
+                        </div>
+                        <div class="barcode-svg text-center space-y-1">
+                            <svg ref="barcode2"></svg>
+                            <div class="font-mono text-sm tracking-widest font-bold">{{ cvsResult.display2 }}</div>
+                        </div>
+                        <div class="barcode-svg text-center space-y-1">
+                            <svg ref="barcode3"></svg>
+                            <div class="font-mono text-sm tracking-widest font-bold">{{ cvsResult.display3 }}</div>
+                        </div>
+                    </div>
+
+                    <div class="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 text-xs flex flex-wrap gap-x-5 gap-y-1 font-mono text-slate-600 dark:text-slate-300">
+                        <span>奇數總和 {{ cvsResult.oddSum }} (mod 11 = {{ cvsResult.oddSum % 11 }}) → <strong class="text-emerald-600 dark:text-emerald-400">{{ cvsResult.checkOdd }}</strong></span>
+                        <span>偶數總和 {{ cvsResult.evenSum }} (mod 11 = {{ cvsResult.evenSum % 11 }}) → <strong class="text-emerald-600 dark:text-emerald-400">{{ cvsResult.checkEven }}</strong></span>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="max-w-6xl mx-auto px-4 py-6 text-center text-[11px] text-slate-400 space-y-1">
+        <p>QR Code、條碼與帳單反解皆於瀏覽器本機運算；未登入時資料僅保存於此裝置。</p>
+        <p>轉帳與繳費前請務必在銀行 App 內二次確認受款帳號與金額。</p>
+    </footer>
+
+    <!-- 管理常用帳號與模板 Modal -->
+    <div v-if="showManageModal" @click.self="showManageModal = false"
+         class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="glass bg-white dark:bg-slate-900 rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div class="inline-flex bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
+                    <button @click="manageTab = 'accounts'" class="px-3 py-1 rounded-lg"
+                            :class="manageTab === 'accounts' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500'">
+                        常用帳號 ({{ savedAccounts.length }})
+                    </button>
+                    <button @click="manageTab = 'templates'" class="px-3 py-1 rounded-lg"
+                            :class="manageTab === 'templates' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-500'">
+                        自訂模板 ({{ customTemplates.length }})
+                    </button>
+                </div>
+                <button @click="showManageModal = false" class="w-8 h-8 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800 text-slate-400">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-5 space-y-3">
+                <!-- 常用帳號清單 -->
+                <template v-if="manageTab === 'accounts'">
+                    <p v-if="!savedAccounts.length" class="text-sm text-slate-400 text-center py-8">目前沒有常用帳號</p>
+                    <div v-for="(acc, idx) in savedAccounts" :key="acc.id"
+                         class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="text-[10px] font-black px-1.5 py-0.5 rounded shrink-0"
+                                      :class="acc.type === 'fee' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'">
+                                    {{ acc.type === 'fee' ? '繳' : '轉' }}
+                                </span>
+                                <span class="text-xs font-mono text-slate-500 shrink-0">{{ acc.bankCode }}</span>
+                                <span class="text-xs font-mono font-bold truncate">{{ acc.account }}</span>
+                            </div>
+                            <div class="flex items-center gap-1 shrink-0">
+                                <button @click="moveAccount(idx, -1)" :disabled="idx === 0" class="w-7 h-7 rounded-lg glass disabled:opacity-30 text-xs" title="上移"><i class="fas fa-arrow-up"></i></button>
+                                <button @click="moveAccount(idx, 1)" :disabled="idx === savedAccounts.length - 1" class="w-7 h-7 rounded-lg glass disabled:opacity-30 text-xs" title="下移"><i class="fas fa-arrow-down"></i></button>
+                                <button @click="applyAccount(acc); showManageModal = false" class="px-2.5 h-7 rounded-lg bg-emerald-500 text-white text-xs font-bold">載入</button>
+                                <button @click="deleteAccount(idx)" class="w-7 h-7 rounded-lg glass text-rose-500 text-xs" title="刪除"><i class="fas fa-trash"></i></button>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input type="text" v-model="acc.label" @change="persistState()" class="field py-1 text-xs" placeholder="名稱">
+                            <input type="text" v-model="acc.amount" @change="persistState()" class="field py-1 text-xs font-mono" placeholder="預設金額">
+                            <input type="text" v-model="acc.memo" @change="persistState()" maxlength="19" class="field py-1 text-xs" placeholder="預設備註">
+                        </div>
+                    </div>
+                </template>
+
+                <!-- 自訂繳費模板清單 -->
+                <template v-else>
+                    <p v-if="!customTemplates.length" class="text-sm text-slate-400 text-center py-8">尚未建立自訂模板，可至「反解 QR」分頁掃描帳單新增</p>
+                    <div v-for="(tpl, idx) in customTemplates" :key="tpl.id"
+                         class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="text-sm font-bold truncate">{{ tpl.label }}</div>
+                            <div class="text-[11px] font-mono text-slate-400 truncate">
+                                D3={{ tpl.params?.D3 || '-' }} · {{ tpl.wrapperType !== 'none' ? `Wrapper: ${tpl.wrapperType}` : '直連 TWQRP' }}
+                            </div>
+                        </div>
+                        <div class="flex gap-1.5 shrink-0">
+                            <button @click="useCustomTemplate(tpl)" class="px-2.5 h-7 rounded-lg bg-emerald-500 text-white text-xs font-bold">使用</button>
+                            <button @click="deleteTemplate(idx)" class="w-7 h-7 rounded-lg glass text-rose-500 text-xs" title="刪除"><i class="fas fa-trash"></i></button>
+                        </div>
+                    </div>
+                </template>
+            </div>
+
+            <!-- 匯出 / 匯入區 -->
+            <div class="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex flex-wrap items-center gap-2 text-xs">
+                <button @click="exportJsonBackup" class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold">
+                    <i class="fas fa-file-export mr-1"></i>匯出 JSON
+                </button>
+                <label class="px-3 py-1.5 rounded-xl glass border border-slate-300 dark:border-slate-700 font-bold cursor-pointer hover:border-emerald-400">
+                    <i class="fas fa-file-import mr-1"></i>匯入 JSON / 舊版 TXT
+                    <input type="file" accept=".json,.txt" class="hidden" @change="handleImportFile">
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-slate-500 ml-auto cursor-pointer">
+                    <input type="checkbox" v-model="overwriteImport" class="accent-emerald-500">
+                    匯入時覆蓋現有資料
+                </label>
+            </div>
+        </div>
+    </div>
+
+    <!-- 更新日誌 Modal -->
+    <div v-if="showChangelog" @click.self="showChangelog = false"
+         class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="glass bg-white dark:bg-slate-900 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h3 class="text-sm font-extrabold">更新日誌</h3>
+                <button @click="showChangelog = false" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="p-5 space-y-4 max-h-[70vh] overflow-y-auto text-xs">
+                <div v-for="log in changelog" :key="log.version" class="space-y-1.5">
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-black">{{ log.version }}</span>
+                        <span class="text-slate-400">{{ log.date }}</span>
+                    </div>
+                    <ul class="list-disc pl-5 space-y-1 text-slate-600 dark:text-slate-300 leading-relaxed">
+                        <li v-for="(item, i) in log.items" :key="i">{{ item }}</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+import {
+    TAIWAN_BANKS,
+    BUILTIN_FEE_TEMPLATES,
+    findBankName,
+    extractBankCode,
+    normalizeAccountDigits,
+    padAccount16,
+    formatAccountDisplay,
+    convertRocIdToDigits,
+    buildTransferPayload,
+    buildFeePayload,
+    parseTwqrPayload,
+    buildCvsBarcodes,
+    parseLegacyAccountsTxt,
+} from './js/utils/twpay.js';
+import { db, auth } from './js/firebase-config.js';
+
+const { createApp, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
+
+const STORAGE_ACCOUNTS_KEY = 'mywallet_twpay_accounts_v1';
+const STORAGE_TEMPLATES_KEY = 'mywallet_twpay_templates_v1';
+const STORAGE_THEME_KEY = 'mywallet_twpay_theme';
+
+const changelog = [
+    {
+        version: 'v1.0.0',
+        date: '2026-12-21',
+        items: [
+            '獨立頁面免鎖秒開：一般轉帳 TWQR（02）、帳單繳費 TWQR（03）、超商三段式 Code 39 條碼（Mod 11 雙檢核碼）。',
+            '修正原站繳費模式整串 encodeURIComponent 的殘留 Bug，並過濾備註中的 query 保留字元。',
+            '新增 Canvas 高解析收款資訊卡（白卡/深色卡、完整帳號/末五碼遮罩、直接分享／下載／複製 PNG）。',
+            '新增帳單 QR 反解器：支援圖片上傳、拖放、Ctrl+V 貼圖與手機鏡頭掃碼，可將新帳單一鍵存為自訂繳費模板。',
+            '支援本機儲存、JSON 備份匯出入、相容匯入 i-tw.org/twpay 舊版 TXT（_*_），並提供選用 Google 雲端同步（users/{uid}/twpay/data）。',
+        ],
+    },
+];
+
+function safeLoadJson(key, fallback) {
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function mergeByIdNewer(localList, cloudList) {
+    const map = new Map();
+    for (const item of [...(cloudList || []), ...(localList || [])]) {
+        if (!item || !item.id) continue;
+        const prev = map.get(item.id);
+        if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+            map.set(item.id, item);
+        }
+    }
+    return Array.from(map.values());
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+}
+
+function drawQrMatrix(ctx, qr, x, y, size) {
+    const count = qr.getModuleCount();
+    const cell = size / count;
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < count; r++) {
+        for (let c = 0; c < count; c++) {
+            if (qr.isDark(r, c)) {
+                // 使用 Math.floor/ceil 消除次像素白縫
+                const rx = Math.floor(x + c * cell);
+                const ry = Math.floor(y + r * cell);
+                const rw = Math.ceil(x + (c + 1) * cell) - rx;
+                const rh = Math.ceil(y + (r + 1) * cell) - ry;
+                ctx.fillRect(rx, ry, rw, rh);
+            }
+        }
+    }
+}
+
+createApp({
+    setup() {
+        const isDark = ref(false);
+        const activeTab = ref('transfer');
+        const tabs = [
+            { id: 'transfer', label: '轉帳 QR', icon: 'fas fa-paper-plane' },
+            { id: 'fee', label: '繳費 QR', icon: 'fas fa-file-invoice-dollar' },
+            { id: 'decode', label: '反解 QR', icon: 'fas fa-magnifying-glass' },
+            { id: 'cvs', label: '超商條碼', icon: 'fas fa-barcode' },
+        ];
+
+        const banks = TAIWAN_BANKS;
+        const builtinTemplates = BUILTIN_FEE_TEMPLATES;
+        const savedAccounts = ref(safeLoadJson(STORAGE_ACCOUNTS_KEY, []));
+        const customTemplates = ref(safeLoadJson(STORAGE_TEMPLATES_KEY, []));
+        const filterTags = ['全部', '繳費管理費', '個人收款', '親友'];
+        const activeTag = ref('全部');
+        const selectedAccountId = ref('');
+
+        // Firebase 選用同步狀態
+        const user = ref(null);
+        const syncStatus = ref('idle'); // idle | syncing | ok | error
+
+        // Toast
+        const toast = ref({ message: '', type: 'ok' });
+        let toastTimer = null;
+        const showToast = (message, type = 'ok') => {
+            toast.value = { message, type };
+            if (toastTimer) clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { toast.value.message = ''; }, 2600);
+        };
+
+        // 主題
+        const applyTheme = (dark) => {
+            isDark.value = dark;
+            document.documentElement.classList.toggle('dark', dark);
+            localStorage.setItem(STORAGE_THEME_KEY, dark ? 'dark' : 'light');
+        };
+        const toggleTheme = () => applyTheme(!isDark.value);
+
+        // 表單狀態
+        const transferForm = ref({
+            bankInput: '',
+            account: '',
+            amount: '',
+            memo: '',
+            label: '',
+            tag: '繳費管理費',
+        });
+        const feeForm = ref({
+            templateId: '',
+            accountNo: '',
+            amount: '',
+            memo: '',
+            label: '',
+        });
+        const showRocHelper = ref(false);
+        const rocIdInput = ref('');
+        const formError = ref('');
+
+        // QR 預覽與 Canvas 設定
+        const qrResult = ref(null);
+        const qrViewMode = ref('card'); // card | raw
+        const cardMaskMode = ref('full'); // full | last5
+        const cardStyle = ref('light'); // light | dark
+        const showRawPayload = ref(false);
+        const cardCanvas = ref(null);
+        const rawQrCanvas = ref(null);
+
+        // 反解狀態
+        const qrFileInput = ref(null);
+        const isDragOver = ref(false);
+        const decodeTextInput = ref('');
+        const decodeError = ref('');
+        const decoded = ref(null);
+        const draftMeta = ref({ label: '', hint: '' });
+        const cameraVideo = ref(null);
+        const cameraActive = ref(false);
+        let mediaStream = null;
+        let scanRafId = null;
+
+        // 超商條碼狀態
+        const cvsForm = ref({ dueDate: '991231', feeCode: '', accNo: '', period: '', amount: '' });
+        const cvsError = ref('');
+        const cvsResult = ref(null);
+        const barcode1 = ref(null);
+        const barcode2 = ref(null);
+        const barcode3 = ref(null);
+
+        // Modals
+        const showManageModal = ref(false);
+        const manageTab = ref('accounts');
+        const overwriteImport = ref(false);
+        const showChangelog = ref(false);
+
+        const formatMoney = (v) => {
+            const n = Number(v);
+            return Number.isFinite(n) ? n.toLocaleString('zh-TW') : v;
+        };
+
+        const shortMask = (acc) => {
+            const d = normalizeAccountDigits(acc);
+            if (!d) return '';
+            return d.length > 5 ? `***${d.slice(-5)}` : d;
+        };
+
+        const resolvedTransferBankName = computed(() => {
+            const code = extractBankCode(transferForm.value.bankInput);
+            return code ? findBankName(code) : '';
+        });
+
+        const paddedAccountPreview = computed(() => {
+            const d = normalizeAccountDigits(transferForm.value.account);
+            if (!d || !/^\d+$/.test(d) || d.length > 16) return '';
+            return d.padStart(16, '0');
+        });
+
+        const allTemplates = computed(() => [...customTemplates.value, ...builtinTemplates]);
+        const selectedFeeTemplate = computed(() =>
+            allTemplates.value.find((t) => t.id === feeForm.value.templateId) || null
+        );
+        const builtinByCategory = (cat) => builtinTemplates.filter((t) => t.category === cat);
+
+        const filteredAccounts = computed(() => {
+            if (activeTag.value === '全部') return savedAccounts.value;
+            return savedAccounts.value.filter((a) => (a.tag || '個人收款') === activeTag.value);
+        });
+
+        const rocIdDigitsPreview = computed(() => {
+            try {
+                return rocIdInput.value ? convertRocIdToDigits(rocIdInput.value) : '';
+            } catch {
+                return '';
+            }
+        });
+
+        const applyRocId = (prefix) => {
+            try {
+                const digits = convertRocIdToDigits(rocIdInput.value);
+                feeForm.value.accountNo = prefix + digits;
+                showToast('已帶入身分證轉換結果');
+            } catch (e) {
+                showToast(e.message, 'error');
+            }
+        };
+
+        // --- 本機與雲端同步 ---
+        const pushCloud = async () => {
+            if (!user.value) return;
+            syncStatus.value = 'syncing';
+            try {
+                await db.collection('users').doc(user.value.uid).collection('twpay').doc('data').set({
+                    accounts: JSON.parse(JSON.stringify(savedAccounts.value)),
+                    customTemplates: JSON.parse(JSON.stringify(customTemplates.value)),
+                    updatedAt: Date.now(),
+                });
+                syncStatus.value = 'ok';
+            } catch (e) {
+                console.warn('[twpay] 雲端同步失敗', e);
+                syncStatus.value = 'error';
+            }
+        };
+
+        const persistState = (syncCloud = true) => {
+            localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(savedAccounts.value));
+            localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(customTemplates.value));
+            if (syncCloud && user.value) pushCloud();
+        };
+
+        const pullAndMergeCloud = async (uid) => {
+            syncStatus.value = 'syncing';
+            try {
+                const docRef = db.collection('users').doc(uid).collection('twpay').doc('data');
+                const snap = await docRef.get();
+                if (snap.exists) {
+                    const data = snap.data() || {};
+                    savedAccounts.value = mergeByIdNewer(savedAccounts.value, data.accounts || []);
+                    customTemplates.value = mergeByIdNewer(customTemplates.value, data.customTemplates || []);
+                }
+                persistState(true);
+                syncStatus.value = 'ok';
+            } catch (e) {
+                console.warn('[twpay] 讀取雲端資料失敗', e);
+                syncStatus.value = 'error';
+            }
+        };
+
+        const signInGoogle = async () => {
+            try {
+                const provider = new firebase.auth.GoogleAuthProvider();
+                await auth.signInWithPopup(provider);
+                showToast('Google 登入成功，已開始同步');
+            } catch (e) {
+                if (e.code !== 'auth/popup-closed-by-user') {
+                    showToast('登入失敗：' + (e.message || e.code), 'error');
+                }
+            }
+        };
+
+        const signOutGoogle = async () => {
+            if (!confirm('確定要登出 Google 雲端同步嗎？（本機資料仍會保留）')) return;
+            await auth.signOut();
+            syncStatus.value = 'idle';
+            showToast('已登出，切換為本機模式');
+        };
+
+        // --- QR 與 Canvas 收款資訊卡繪製 ---
+        const renderQrCanvases = async () => {
+            if (!qrResult.value) return;
+            await nextTick();
+
+            // 支援 UTF-8 中文（qrcode-generator 預設 stringToBytes 為 ISO-8859-1）
+            qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+            const qr = qrcode(0, 'M');
+            qr.addData(qrResult.value.payload);
+            qr.make();
+
+            // 1. 純 QR Code Canvas
+            if (rawQrCanvas.value) {
+                const c = rawQrCanvas.value;
+                const size = 480;
+                c.width = size;
+                c.height = size;
+                const ctx = c.getContext('2d');
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, size, size);
+                drawQrMatrix(ctx, qr, 32, 32, size - 64);
+            }
+
+            // 2. 收款資訊卡 Canvas（720 x 960 高解析 PNG）
+            if (cardCanvas.value) {
+                const c = cardCanvas.value;
+                const W = 720;
+                const H = 960;
+                c.width = W;
+                c.height = H;
+                const ctx = c.getContext('2d');
+                const dark = cardStyle.value === 'dark';
+
+                // 背景
+                ctx.fillStyle = dark ? '#0f172a' : '#f8fafc';
+                ctx.fillRect(0, 0, W, H);
+
+                // 外框卡片
+                drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
+                ctx.fillStyle = dark ? '#1e293b' : '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // 頂部翡翠綠識別條
+                ctx.save();
+                drawRoundedRect(ctx, 28, 28, W - 56, 150, 36);
+                ctx.clip();
+                const grad = ctx.createLinearGradient(0, 28, W, 178);
+                grad.addColorStop(0, '#059669');
+                grad.addColorStop(1, '#10b981');
+                ctx.fillStyle = grad;
+                ctx.fillRect(28, 28, W - 56, 150);
+                ctx.restore();
+
+                const isFee = qrResult.value.mode === 'fee';
+                const cardTitle = qrResult.value.cardTitle || (isFee ? '台灣Pay 帳單繳費' : '台灣Pay 轉帳收款');
+                ctx.fillStyle = 'rgba(255,255,255,0.85)';
+                ctx.font = '600 22px "Inter", "Noto Sans TC", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(isFee ? 'TWQR 帳單繳費' : 'TWQR 跨行轉帳', W / 2, 78);
+
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '800 38px "Inter", "Noto Sans TC", sans-serif';
+                ctx.fillText(cardTitle.slice(0, 14), W / 2, 134);
+
+                // 中央白底 QR 區塊
+                const qrBox = 410;
+                const qrX = (W - qrBox) / 2;
+                const qrY = 212;
+                drawRoundedRect(ctx, qrX, qrY, qrBox, qrBox, 28);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                drawQrMatrix(ctx, qr, qrX + 28, qrY + 28, qrBox - 56);
+
+                // 金額大字
+                let cursorY = qrY + qrBox + 62;
+                if (qrResult.value.amount) {
+                    ctx.fillStyle = dark ? '#34d399' : '#059669';
+                    ctx.font = '800 50px "Inter", "Noto Sans TC", sans-serif';
+                    ctx.fillText(`NT$ ${formatMoney(qrResult.value.amount)}`, W / 2, cursorY);
+                } else {
+                    ctx.fillStyle = dark ? '#94a3b8' : '#64748b';
+                    ctx.font = '700 28px "Inter", "Noto Sans TC", sans-serif';
+                    ctx.fillText('金額由付款方自行輸入', W / 2, cursorY - 6);
+                }
+
+                // 銀行與帳號資訊框
+                const infoY = cursorY + 34;
+                drawRoundedRect(ctx, 72, infoY, W - 144, 146, 22);
+                ctx.fillStyle = dark ? 'rgba(15,23,42,0.65)' : '#f1f5f9';
+                ctx.fill();
+
+                ctx.textAlign = 'left';
+                ctx.fillStyle = dark ? '#94a3b8' : '#64748b';
+                ctx.font = '600 20px "Inter", "Noto Sans TC", sans-serif';
+                ctx.fillText(isFee ? '繳費單位' : '收款銀行', 102, infoY + 42);
+                ctx.fillText(isFee ? '銷帳編號' : '收款帳號', 102, infoY + 86);
+                ctx.fillText('備註', 102, infoY + 126);
+
+                ctx.textAlign = 'right';
+                ctx.fillStyle = dark ? '#f8fafc' : '#0f172a';
+                ctx.font = '700 22px "Inter", "Noto Sans TC", sans-serif';
+                const bankDisplay = qrResult.value.bankCode
+                    ? `${qrResult.value.bankCode} ${qrResult.value.bankName || ''}`.trim()
+                    : (qrResult.value.unitName || '');
+                ctx.fillText(bankDisplay.slice(0, 16), W - 102, infoY + 42);
+
+                ctx.font = '700 22px ui-monospace, "SFMono-Regular", Menlo, monospace';
+                const accDisplay = isFee
+                    ? (cardMaskMode.value === 'last5' ? shortMask(qrResult.value.accountDisplay) : qrResult.value.accountDisplay)
+                    : formatAccountDisplay(qrResult.value.accountDisplay, cardMaskMode.value);
+                ctx.fillText(accDisplay, W - 102, infoY + 86);
+
+                ctx.font = '600 20px "Inter", "Noto Sans TC", sans-serif';
+                ctx.fillText(qrResult.value.memo || '—', W - 102, infoY + 126);
+
+                // 底部提示
+                ctx.textAlign = 'center';
+                ctx.fillStyle = dark ? '#64748b' : '#94a3b8';
+                ctx.font = '500 18px "Inter", "Noto Sans TC", sans-serif';
+                ctx.fillText('支援台灣Pay 及各銀行 TWQR 跨行轉帳／繳費 App 掃描', W / 2, H - 58);
+            }
+        };
+
+        watch([qrViewMode, cardMaskMode, cardStyle], () => {
+            if (qrResult.value) renderQrCanvases();
+        });
+
+        const getActiveCanvas = () => (qrViewMode.value === 'card' ? cardCanvas.value : rawQrCanvas.value);
+
+        const canvasToBlob = (canvas) =>
+            new Promise((resolve, reject) => {
+                canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Canvas 輸出失敗'))), 'image/png');
+            });
+
+        const makeFilename = () => {
+            const code = qrResult.value?.bankCode || 'twpay';
+            const tag = qrResult.value?.cardTitle ? `-${qrResult.value.cardTitle.replace(/[^\w\u4e00-\u9fa5]/g, '')}` : '';
+            return `TWPay-${code}${tag}.png`;
+        };
+
+        const downloadQrImage = async () => {
+            const canvas = getActiveCanvas();
+            if (!canvas) return;
+            const blob = await canvasToBlob(canvas);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = makeFilename();
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('已下載 PNG 圖片');
+        };
+
+        const shareQrImage = async () => {
+            const canvas = getActiveCanvas();
+            if (!canvas) return;
+            try {
+                const blob = await canvasToBlob(canvas);
+                const file = new File([blob], makeFilename(), { type: 'image/png' });
+                if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                    await navigator.share({
+                        title: qrResult.value.cardTitle || '台灣Pay 收款資訊',
+                        files: [file],
+                    });
+                    return;
+                }
+                await downloadQrImage();
+            } catch (e) {
+                if (e.name !== 'AbortError') {
+                    await downloadQrImage();
+                }
+            }
+        };
+
+        const copyQrImage = async () => {
+            const canvas = getActiveCanvas();
+            if (!canvas) return;
+            try {
+                const blob = await canvasToBlob(canvas);
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                showToast('已複製圖片，可直接貼到 LINE');
+            } catch {
+                showToast('此瀏覽器不支援複製圖片，請改用下載 PNG', 'error');
+            }
+        };
+
+        const copyText = async (txt, msg = '已複製') => {
+            try {
+                await navigator.clipboard.writeText(txt);
+                showToast(msg);
+            } catch {
+                showToast('複製失敗', 'error');
+            }
+        };
+
+        // --- 產碼邏輯 ---
+        const generateTransferQR = (silent = false) => {
+            formError.value = '';
+            try {
+                const res = buildTransferPayload({
+                    bankCode: transferForm.value.bankInput,
+                    account: transferForm.value.account,
+                    amount: transferForm.value.amount,
+                    memo: transferForm.value.memo,
+                });
+                qrResult.value = {
+                    mode: 'transfer',
+                    payload: res.payload,
+                    bankCode: res.bankCode,
+                    bankName: res.bankName,
+                    accountDisplay: res.account16,
+                    amount: res.amount,
+                    memo: res.memo,
+                    cardTitle: transferForm.value.label || res.memo || '',
+                };
+                renderQrCanvases();
+                if (!silent) showToast('轉帳 QR 已產生');
+            } catch (e) {
+                if (!silent) formError.value = e.message;
+                qrResult.value = null;
+            }
+        };
+
+        const generateFeeQR = (silent = false) => {
+            formError.value = '';
+            try {
+                const tpl = selectedFeeTemplate.value;
+                const res = buildFeePayload({
+                    template: tpl,
+                    accountNo: feeForm.value.accountNo,
+                    amount: feeForm.value.amount,
+                    memo: feeForm.value.memo,
+                });
+                qrResult.value = {
+                    mode: 'fee',
+                    payload: res.payload,
+                    bankCode: res.bankCode,
+                    bankName: res.bankName || tpl.label,
+                    unitName: tpl.label,
+                    accountDisplay: res.accountNo,
+                    amount: res.amount,
+                    memo: res.memo,
+                    cardTitle: feeForm.value.label || tpl.label,
+                };
+                renderQrCanvases();
+                if (!silent) showToast('繳費 QR 已產生');
+            } catch (e) {
+                if (!silent) formError.value = e.message;
+                qrResult.value = null;
+            }
+        };
+
+        // 即時預覽（輸入完整時自動更新 QR，不跳 error）
+        watch(transferForm, () => {
+            if (activeTab.value !== 'transfer') return;
+            if (extractBankCode(transferForm.value.bankInput) && normalizeAccountDigits(transferForm.value.account)) {
+                generateTransferQR(true);
+            }
+        }, { deep: true });
+
+        watch(feeForm, () => {
+            if (activeTab.value !== 'fee') return;
+            if (feeForm.value.templateId && feeForm.value.accountNo && feeForm.value.amount) {
+                generateFeeQR(true);
+            }
+        }, { deep: true });
+
+        const resetTransferForm = () => {
+            transferForm.value = { bankInput: '', account: '', amount: '', memo: '', label: '', tag: '繳費管理費' };
+            selectedAccountId.value = '';
+            formError.value = '';
+            qrResult.value = null;
+        };
+        const resetFeeForm = () => {
+            feeForm.value = { templateId: '', accountNo: '', amount: '', memo: '', label: '' };
+            selectedAccountId.value = '';
+            formError.value = '';
+            qrResult.value = null;
+        };
+
+        // --- 常用帳號 CRUD ---
+        const saveCurrentAsAccount = () => {
+            formError.value = '';
+            const now = Date.now();
+            if (activeTab.value === 'transfer') {
+                try {
+                    const code = extractBankCode(transferForm.value.bankInput);
+                    if (!/^\d{3}$/.test(code)) throw new Error('請先輸入有效的 3 碼銀行代碼');
+                    const acc16 = padAccount16(transferForm.value.account);
+                    savedAccounts.value.unshift({
+                        id: `acc-${now}`,
+                        type: 'transfer',
+                        bankCode: code,
+                        account: acc16,
+                        amount: transferForm.value.amount ? String(transferForm.value.amount) : '',
+                        memo: transferForm.value.memo || '',
+                        label: transferForm.value.label || transferForm.value.memo || findBankName(code) || code,
+                        tag: transferForm.value.tag || '個人收款',
+                        updatedAt: now,
+                    });
+                    savedAccounts.value = savedAccounts.value.slice(0, 99);
+                    persistState();
+                    showToast('已存為常用轉帳帳號');
+                } catch (e) {
+                    formError.value = e.message;
+                }
+            } else {
+                const tpl = selectedFeeTemplate.value;
+                if (!tpl || !feeForm.value.accountNo.trim()) {
+                    formError.value = '請先選擇繳費項目並填寫銷帳編號';
+                    return;
+                }
+                savedAccounts.value.unshift({
+                    id: `acc-${now}`,
+                    type: 'fee',
+                    templateId: tpl.id,
+                    bankCode: tpl.bankCode || '',
+                    feeCode: tpl.feeCode || '',
+                    account: feeForm.value.accountNo.trim().toUpperCase(),
+                    amount: feeForm.value.amount ? String(feeForm.value.amount) : '',
+                    memo: feeForm.value.memo || '',
+                    label: feeForm.value.label || feeForm.value.memo || tpl.label,
+                    tag: '繳費管理費',
+                    updatedAt: now,
+                });
+                savedAccounts.value = savedAccounts.value.slice(0, 99);
+                persistState();
+                showToast('已存為常用繳費帳號');
+            }
+        };
+
+        const applyAccount = (acc) => {
+            selectedAccountId.value = acc.id;
+            formError.value = '';
+            if (acc.type === 'fee') {
+                activeTab.value = 'fee';
+                const matchedTpl =
+                    allTemplates.value.find((t) => t.id === acc.templateId) ||
+                    allTemplates.value.find((t) => acc.feeCode && t.feeCode === acc.feeCode);
+                feeForm.value = {
+                    templateId: matchedTpl ? matchedTpl.id : '',
+                    accountNo: acc.account || '',
+                    amount: acc.amount || '',
+                    memo: acc.memo || '',
+                    label: acc.label || '',
+                };
+                if (feeForm.value.templateId && feeForm.value.amount) {
+                    generateFeeQR(true);
+                } else {
+                    qrResult.value = null;
+                }
+            } else {
+                activeTab.value = 'transfer';
+                const name = findBankName(acc.bankCode);
+                transferForm.value = {
+                    bankInput: name ? `${acc.bankCode} ${name}` : acc.bankCode,
+                    account: acc.account || '',
+                    amount: acc.amount || '',
+                    memo: acc.memo || '',
+                    label: acc.label || '',
+                    tag: acc.tag || '繳費管理費',
+                };
+                generateTransferQR(true);
+            }
+        };
+
+        const moveAccount = (idx, dir) => {
+            const target = idx + dir;
+            if (target < 0 || target >= savedAccounts.value.length) return;
+            const list = [...savedAccounts.value];
+            [list[idx], list[target]] = [list[target], list[idx]];
+            savedAccounts.value = list;
+            persistState();
+        };
+
+        const deleteAccount = (idx) => {
+            if (!confirm('確定刪除此常用帳號？')) return;
+            savedAccounts.value.splice(idx, 1);
+            persistState();
+        };
+
+        const deleteTemplate = (idx) => {
+            if (!confirm('確定刪除此自訂繳費模板？')) return;
+            customTemplates.value.splice(idx, 1);
+            persistState();
+        };
+
+        const useCustomTemplate = (tpl) => {
+            showManageModal.value = false;
+            activeTab.value = 'fee';
+            feeForm.value.templateId = tpl.id;
+            feeForm.value.label = tpl.label;
+        };
+
+        const openManage = (tab) => {
+            manageTab.value = tab;
+            showManageModal.value = true;
+        };
+
+        // --- 匯出 / 匯入 ---
+        const exportJsonBackup = () => {
+            const data = {
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                accounts: savedAccounts.value,
+                customTemplates: customTemplates.value,
+            };
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `mywallet-twpay-backup-${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('已匯出 JSON 備份');
+        };
+
+        const handleImportFile = (ev) => {
+            const file = ev.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const text = String(e.target?.result || '');
+                try {
+                    if (file.name.toLowerCase().endsWith('.json')) {
+                        const parsed = JSON.parse(text);
+                        const incomingAcc = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+                        const incomingTpl = Array.isArray(parsed.customTemplates) ? parsed.customTemplates : [];
+                        savedAccounts.value = overwriteImport.value
+                            ? incomingAcc
+                            : mergeByIdNewer(savedAccounts.value, incomingAcc);
+                        customTemplates.value = overwriteImport.value
+                            ? incomingTpl
+                            : mergeByIdNewer(customTemplates.value, incomingTpl);
+                        persistState();
+                        showToast(`匯入完成：帳號 ${incomingAcc.length} 筆、模板 ${incomingTpl.length} 筆`);
+                    } else {
+                        // 舊版 i-tw.org/twpay TXT (_*_ 格式)
+                        const items = parseLegacyAccountsTxt(text);
+                        if (!items.length) throw new Error('未找到可辨識的帳號資料');
+                        savedAccounts.value = overwriteImport.value
+                            ? items
+                            : [...items, ...savedAccounts.value].slice(0, 99);
+                        persistState();
+                        showToast(`已從舊版 TXT 匯入 ${items.length} 筆帳號`);
+                    }
+                } catch (err) {
+                    showToast('匯入失敗：' + err.message, 'error');
+                }
+            };
+            reader.readAsText(file, 'UTF-8');
+            ev.target.value = '';
+        };
+
+        // --- 反解 QR（圖片 / 貼上 / 鏡頭） ---
+        const parseDecodeInput = (rawText) => {
+            decodeError.value = '';
+            try {
+                const res = parseTwqrPayload(rawText);
+                decoded.value = res;
+                if (res.templateDraft) {
+                    draftMeta.value = {
+                        label: res.templateDraft.label,
+                        hint: res.templateDraft.hint,
+                    };
+                }
+                showToast(`解析成功：${res.txnTypeLabel}`);
+            } catch (e) {
+                decoded.value = null;
+                decodeError.value = e.message;
+            }
+        };
+
+        const decodeFromCanvas = async (canvas) => {
+            // 優先用瀏覽器原生 BarcodeDetector，不支援則退回 jsQR
+            if ('BarcodeDetector' in window) {
+                try {
+                    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+                    const codes = await detector.detect(canvas);
+                    if (codes.length && codes[0].rawValue) {
+                        return codes[0].rawValue;
+                    }
+                } catch {
+                    // 退回 jsQR
+                }
+            }
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const code = window.jsQR ? window.jsQR(imgData.data, imgData.width, imgData.height) : null;
+            return code ? code.data : '';
+        };
+
+        const decodeImageFile = async (file) => {
+            if (!file || !file.type.startsWith('image/')) {
+                decodeError.value = '請選擇圖片檔案';
+                return;
+            }
+            decodeError.value = '';
+            const url = URL.createObjectURL(file);
+            try {
+                const img = new Image();
+                await new Promise((resolve, reject) => {
+                    img.onload = resolve;
+                    img.onerror = reject;
+                    img.src = url;
+                });
+                // 大圖適當縮小加速 jsQR 偵測
+                const maxSide = 1400;
+                const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.round(img.width * scale));
+                c.height = Math.max(1, Math.round(img.height * scale));
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                const raw = await decodeFromCanvas(c);
+                if (!raw) throw new Error('圖片中找不到清晰的 QR Code，請裁切放大後再試');
+                decodeTextInput.value = raw;
+                parseDecodeInput(raw);
+            } catch (e) {
+                decodeError.value = e.message || '圖片讀取失敗';
+            } finally {
+                URL.revokeObjectURL(url);
+            }
+        };
+
+        const handleFileInput = (ev) => {
+            decodeImageFile(ev.target.files?.[0]);
+            ev.target.value = '';
+        };
+
+        const handleDropImage = (ev) => {
+            isDragOver.value = false;
+            const file = ev.dataTransfer?.files?.[0];
+            if (file) decodeImageFile(file);
+        };
+
+        const handlePaste = (ev) => {
+            if (activeTab.value !== 'decode') return;
+            const items = ev.clipboardData?.items || [];
+            for (const item of items) {
+                if (item.type.startsWith('image/')) {
+                    ev.preventDefault();
+                    decodeImageFile(item.getAsFile());
+                    return;
+                }
+            }
+        };
+
+        const stopCamera = () => {
+            if (scanRafId) {
+                cancelAnimationFrame(scanRafId);
+                scanRafId = null;
+            }
+            if (mediaStream) {
+                mediaStream.getTracks().forEach((t) => t.stop());
+                mediaStream = null;
+            }
+            cameraActive.value = false;
+        };
+
+        const toggleCamera = async () => {
+            if (cameraActive.value) {
+                stopCamera();
+                return;
+            }
+            decodeError.value = '';
+            if (!navigator.mediaDevices?.getUserMedia) {
+                decodeError.value = '此裝置或連線環境不支援鏡頭掃描，請改用上傳圖片';
+                return;
+            }
+            try {
+                mediaStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment' },
+                });
+                cameraActive.value = true;
+                await nextTick();
+                const video = cameraVideo.value;
+                video.srcObject = mediaStream;
+                await video.play();
+
+                const scanCanvas = document.createElement('canvas');
+                const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+                const tick = async () => {
+                    if (!cameraActive.value) return;
+                    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                        scanCanvas.width = video.videoWidth;
+                        scanCanvas.height = video.videoHeight;
+                        scanCtx.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
+                        const raw = await decodeFromCanvas(scanCanvas);
+                        if (raw) {
+                            stopCamera();
+                            decodeTextInput.value = raw;
+                            parseDecodeInput(raw);
+                            return;
+                        }
+                    }
+                    scanRafId = requestAnimationFrame(tick);
+                };
+                scanRafId = requestAnimationFrame(tick);
+            } catch (e) {
+                stopCamera();
+                decodeError.value = '無法開啟鏡頭：' + (e.message || '請確認相機權限');
+            }
+        };
+
+        const saveDecodedTemplate = (goUse) => {
+            if (!decoded.value?.templateDraft) return;
+            const now = Date.now();
+            const tpl = {
+                ...decoded.value.templateDraft,
+                id: `custom-${now}`,
+                label: (draftMeta.value.label || decoded.value.templateDraft.label).trim(),
+                hint: (draftMeta.value.hint || decoded.value.templateDraft.hint).trim(),
+                updatedAt: now,
+            };
+            customTemplates.value.unshift(tpl);
+            persistState();
+            showToast('已儲存自訂繳費模板');
+            if (goUse) {
+                activeTab.value = 'fee';
+                feeForm.value = {
+                    templateId: tpl.id,
+                    accountNo: decoded.value.accountNo || '',
+                    amount: decoded.value.amount !== null ? String(decoded.value.amount) : '',
+                    memo: decoded.value.memo || '',
+                    label: tpl.label,
+                };
+            }
+        };
+
+        const useDecodedTransfer = () => {
+            const d = decoded.value?.accountDraft;
+            if (!d) return;
+            activeTab.value = 'transfer';
+            const name = findBankName(d.bankCode);
+            transferForm.value = {
+                bankInput: name ? `${d.bankCode} ${name}` : d.bankCode,
+                account: d.account || '',
+                amount: d.amount || '',
+                memo: d.memo || '',
+                label: d.label || '',
+                tag: '個人收款',
+            };
+            generateTransferQR(true);
+        };
+
+        const saveDecodedAccount = () => {
+            const d = decoded.value?.accountDraft;
+            if (!d) return;
+            const now = Date.now();
+            savedAccounts.value.unshift({
+                id: `acc-${now}`,
+                ...d,
+                tag: '個人收款',
+                updatedAt: now,
+            });
+            persistState();
+            showToast('已存為常用轉帳帳號');
+        };
+
+        // --- 超商三段式條碼 ---
+        const generateCvs = async (silent = false) => {
+            cvsError.value = '';
+            try {
+                const res = buildCvsBarcodes(cvsForm.value);
+                cvsResult.value = res;
+                await nextTick();
+                window.JsBarcode(barcode1.value, res.seg1, { format: 'CODE39', width: 2, height: 68, displayValue: false, margin: 8 });
+                window.JsBarcode(barcode2.value, res.seg2, { format: 'CODE39', width: 1.8, height: 68, displayValue: false, margin: 8 });
+                window.JsBarcode(barcode3.value, res.seg3, { format: 'CODE39', width: 1.8, height: 68, displayValue: false, margin: 8 });
+                if (!silent) showToast('三段式條碼已產生');
+            } catch (e) {
+                cvsResult.value = null;
+                if (!silent) cvsError.value = e.message;
+            }
+        };
+
+        const resetCvsForm = () => {
+            cvsForm.value = { dueDate: '991231', feeCode: '', accNo: '', period: '', amount: '' };
+            cvsResult.value = null;
+            cvsError.value = '';
+        };
+
+        const svgToImage = (svgEl) =>
+            new Promise((resolve, reject) => {
+                const xml = new XMLSerializer().serializeToString(svgEl);
+                const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+                img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+                img.src = url;
+            });
+
+        const downloadCvsPng = async () => {
+            if (!cvsResult.value) return;
+            try {
+                const [img1, img2, img3] = await Promise.all([
+                    svgToImage(barcode1.value),
+                    svgToImage(barcode2.value),
+                    svgToImage(barcode3.value),
+                ]);
+                const W = 760;
+                const H = 560;
+                const c = document.createElement('canvas');
+                c.width = W;
+                c.height = H;
+                const ctx = c.getContext('2d');
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, W, H);
+
+                ctx.fillStyle = '#dc2626';
+                ctx.font = '700 26px "Noto Sans TC", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('* 本條碼繳費後不須回收 *', W / 2, 48);
+
+                const rows = [
+                    { img: img1, text: cvsResult.value.display1, y: 76 },
+                    { img: img2, text: cvsResult.value.display2, y: 232 },
+                    { img: img3, text: cvsResult.value.display3, y: 388 },
+                ];
+                for (const row of rows) {
+                    const maxW = W - 80;
+                    const drawH = 92;
+                    const drawW = Math.min(maxW, (row.img.width / Math.max(1, row.img.height)) * drawH);
+                    ctx.drawImage(row.img, (W - drawW) / 2, row.y, drawW, drawH);
+                    ctx.fillStyle = '#0f172a';
+                    ctx.font = '700 22px ui-monospace, Menlo, monospace';
+                    ctx.fillText(row.text, W / 2, row.y + drawH + 28);
+                }
+
+                const blob = await canvasToBlob(c);
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `CVS-Barcode-${cvsResult.value.seg1}.png`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast('已下載三段條碼長圖');
+            } catch (e) {
+                showToast('條碼圖片輸出失敗：' + e.message, 'error');
+            }
+        };
+
+        const switchTab = (tabId) => {
+            if (activeTab.value === 'decode' && tabId !== 'decode') {
+                stopCamera();
+            }
+            activeTab.value = tabId;
+            formError.value = '';
+            if (tabId === 'transfer' && qrResult.value?.mode === 'transfer') {
+                renderQrCanvases();
+            } else if (tabId === 'fee' && qrResult.value?.mode === 'fee') {
+                renderQrCanvases();
+            }
+        };
+
+        onMounted(() => {
+            const savedTheme = localStorage.getItem(STORAGE_THEME_KEY);
+            applyTheme(savedTheme ? savedTheme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches);
+            window.addEventListener('paste', handlePaste);
+
+            auth.onAuthStateChanged((u) => {
+                user.value = u;
+                if (u) pullAndMergeCloud(u.uid);
+            });
+        });
+
+        onBeforeUnmount(() => {
+            stopCamera();
+            window.removeEventListener('paste', handlePaste);
+        });
+
+        return {
+            isDark, toggleTheme,
+            activeTab, tabs, switchTab,
+            banks, savedAccounts, customTemplates,
+            filterTags, activeTag, filteredAccounts, selectedAccountId,
+            user, syncStatus, signInGoogle, signOutGoogle,
+            toast,
+            transferForm, feeForm, formError,
+            resolvedTransferBankName, paddedAccountPreview,
+            selectedFeeTemplate, builtinByCategory,
+            showRocHelper, rocIdInput, rocIdDigitsPreview, applyRocId,
+            qrResult, qrViewMode, cardMaskMode, cardStyle, showRawPayload,
+            cardCanvas, rawQrCanvas,
+            generateTransferQR, generateFeeQR, resetTransferForm, resetFeeForm,
+            shareQrImage, downloadQrImage, copyQrImage, copyText,
+            saveCurrentAsAccount, applyAccount, moveAccount, deleteAccount,
+            deleteTemplate, useCustomTemplate, persistState,
+            qrFileInput, isDragOver, decodeTextInput, decodeError, decoded, draftMeta,
+            cameraVideo, cameraActive, toggleCamera,
+            handleFileInput, handleDropImage, parseDecodeInput,
+            saveDecodedTemplate, useDecodedTransfer, saveDecodedAccount,
+            cvsForm, cvsError, cvsResult, barcode1, barcode2, barcode3,
+            generateCvs, resetCvsForm, downloadCvsPng,
+            showManageModal, manageTab, openManage, overwriteImport,
+            exportJsonBackup, handleImportFile,
+            showChangelog, changelog,
+            formatMoney, shortMask,
+        };
+    },
+}).mount('#app');
+</script>
+
+<!-- 註冊 Service Worker（離線可用） -->
+<script>
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('./sw.js')
+                .catch(err => console.warn('[PWA] Service Worker 註冊失敗', err));
+        });
+    }
+</script>
+</body>
+</html>

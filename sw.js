@@ -11,7 +11,7 @@
 
 const KILL_SWITCH = false;
 
-const VERSION = 'v3';   // v3：Tailwind 改為自己放一份（vendor/），舊快取沒有它，必須換版重建
+const VERSION = 'v4';   // v4：新增獨立第 3 頁 mytwpay.html 與對應模組/圖示/manifest
 const SHELL_CACHE = `mywallet-shell-${VERSION}`;
 const CDN_CACHE = `mywallet-cdn-${VERSION}`;
 
@@ -21,6 +21,7 @@ const SHELL_ASSETS = [
     './index.html',
     './mystock.html',
     './mycreditcard.html',
+    './mytwpay.html',
     './js/main.js',
     './js/changelog.js',
     './js/store/index.js',
@@ -28,6 +29,7 @@ const SHELL_ASSETS = [
     './js/utils/valuation.js',
     './js/utils/futures.js',
     './js/utils/bill-parse.js',
+    './js/utils/twpay.js',
     './js/firebase-config.js',
     // Tailwind 自己放一份。放進 shell 才真的能離線 —— 它原本走 CDN，
     // 而 cdn.tailwindcss.com 不在下面的 CDN_HOSTS 裡，從來沒被快取過，
@@ -36,12 +38,15 @@ const SHELL_ASSETS = [
     './manifest.webmanifest',
     './manifest-stock.webmanifest',
     './manifest-card.webmanifest',
+    './manifest-twpay.webmanifest',
     './icons/hub/icon-192.png',
     './icons/hub/apple-touch-icon.png',
     './icons/stock/icon-192.png',
     './icons/stock/apple-touch-icon.png',
     './icons/card/icon-192.png',
-    './icons/card/apple-touch-icon.png'
+    './icons/card/apple-touch-icon.png',
+    './icons/twpay/icon-192.png',
+    './icons/twpay/apple-touch-icon.png'
 ];
 
 // 這些主機的資源版本固定，可以放心長期快取

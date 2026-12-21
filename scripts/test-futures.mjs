@@ -11,7 +11,8 @@ import {
     thirdWednesday, nextSettlementDate, settlementAfter, daysUntilSettlement, settlementStatusOf,
     splitPosition, mergePositions, mergeAllPositions, undoOpenPlan,
     undoOpenEffect, vwapOfOpens, repointTx,
-    FUTURES_FEE_PRODUCTS, TAIFEX_TAX_RATES, normalizeFuturesFeeMap, futuresFeeRateOf, calcFuturesLegCost, calcFuturesRolloverCost
+    FUTURES_FEE_PRODUCTS, TAIFEX_TAX_RATES, normalizeFuturesFeeMap, futuresFeeRateOf, calcFuturesLegCost, calcFuturesRolloverCost,
+    rolloverCostOf, summarizeRolloverCosts
 } from '../js/utils/futures.js';
 
 let fail = 0;
@@ -563,6 +564,69 @@ check('單邊費用（有設）：別名 TXF + 自訂乘數',
 }
 check('展期兩腿（未設手續費且兩價皆空）：回 null',
     calcFuturesRolloverCost({ symbol: 'TX', closePrice: '', openPrice: '', lots: 1, feeMap: {} }), null);
+
+// --- 轉倉成本整理與等效年化轉倉率 ---
+check('轉倉成本：做多正價差 → 成本為正',
+    rolloverCostOf({ type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 1, multiplier: 50, closePrice: 23000, openPrice: 23020, rollSpread: 1000, fee: 96, fromExpiry: '2026-11-18', toExpiry: '2026-12-16' }),
+    { spreadPoints: 20, spreadCost: 1000, fee: 96, totalCost: 1096, notional: 1150000, spanMonths: 1, costPct: (1096 / 1150000) * 100 });
+check('轉倉成本：做多逆價差（除息季貼水）→ 紅利為負',
+    rolloverCostOf({ type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 2, multiplier: 50, closePrice: 23000, openPrice: 22850, rollSpread: -15000, fee: 192, fromExpiry: '2026-06-17', toExpiry: '2026-07-15' }).totalCost,
+    -14808);
+check('轉倉成本：做空正價差 → 紅利為負',
+    (() => {
+        const r = rolloverCostOf({ type: 'rollover', symbol: 'TMF', direction: 'short', contracts: 1, multiplier: 10, closePrice: 23000, openPrice: 23030, fee: 50 });
+        return [r.spreadPoints, r.spreadCost, r.totalCost];
+    })(),
+    [-30, -300, -250]);
+check('轉倉成本：做空逆價差 → 成本為正',
+    (() => {
+        const r = rolloverCostOf({ type: 'rollover', symbol: 'TMF', direction: 'short', contracts: 1, multiplier: 10, closePrice: 23000, openPrice: 22960, fee: 50 });
+        return [r.spreadPoints, r.spreadCost, r.totalCost];
+    })(),
+    [40, 400, 450]);
+check('轉倉成本：舊資料缺 rollSpread 時自動反推',
+    rolloverCostOf({ type: 'rollover', symbol: 'TX', direction: 'long', contracts: 1, closePrice: 20000, openPrice: 20010, fee: 300 }).spreadCost,
+    2000);
+check('轉倉成本：跨季展期 spanMonths = 3',
+    rolloverCostOf({ type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 1, multiplier: 50, closePrice: 20000, openPrice: 20050, fee: 100, fromExpiry: '2026-12-16', toExpiry: '2027-03-17' }).spanMonths,
+    3);
+check('轉倉成本：跨季年化率正確分攤 3 個月',
+    (() => {
+        // 名目 1,000,000，3 個月總成本 2,600 → 等效年化 = 2,600 / 3,000,000 * 12 * 100 = 1.04%
+        const s = summarizeRolloverCosts([
+            { type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 1, multiplier: 50, closePrice: 20000, openPrice: 20050, rollSpread: 2500, fee: 100, fromExpiry: '2026-12-16', toExpiry: '2027-03-17', currency: 'TWD' }
+        ]);
+        return Number(s.annualizedPct.toFixed(2));
+    })(),
+    1.04);
+check('轉倉成本：部分拆單與整筆轉倉等效年化率完全一致',
+    (() => {
+        const whole = summarizeRolloverCosts([
+            { type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 4, multiplier: 50, closePrice: 20000, openPrice: 20020, rollSpread: 4000, fee: 400, fromExpiry: '2026-11-18', toExpiry: '2026-12-16' }
+        ]);
+        const split = summarizeRolloverCosts([
+            { type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 1, multiplier: 50, closePrice: 20000, openPrice: 20020, rollSpread: 1000, fee: 100, fromExpiry: '2026-11-18', toExpiry: '2026-12-16' },
+            { type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 3, multiplier: 50, closePrice: 20000, openPrice: 20020, rollSpread: 3000, fee: 300, fromExpiry: '2026-11-18', toExpiry: '2026-12-16' }
+        ]);
+        return [whole.totalCost === split.totalCost, whole.totalLots === split.totalLots, Math.abs(whole.annualizedPct - split.annualizedPct) < 1e-9];
+    })(),
+    [true, true, true]);
+check('轉倉成本彙總：忽略非 rollover，正確換算 USD',
+    (() => {
+        const s = summarizeRolloverCosts([
+            { type: 'close', symbol: 'MTX', contracts: 5, rollSpread: 9999, fee: 999 },
+            { type: 'rollover', symbol: 'MTX', direction: 'long', contracts: 1, multiplier: 50, closePrice: 20000, openPrice: 20010, rollSpread: 500, fee: 100, currency: 'TWD' },
+            { type: 'rollover', symbol: 'MES', direction: 'long', contracts: 1, multiplier: 5, closePrice: 5000, openPrice: 4990, rollSpread: -50, fee: 2, currency: 'USD' }
+        ], 30);
+        return [s.count, s.totalLots, s.spreadCost, s.fee, s.totalCost, s.hasUsd];
+    })(),
+    [2, 2, -1000, 160, -840, true]);
+check('轉倉成本彙總：空清單安全回零與 null 年化率',
+    (() => {
+        const s = summarizeRolloverCosts([]);
+        return [s.count, s.totalLots, s.spreadCost, s.fee, s.totalCost, s.annualizedPct, s.hasUsd];
+    })(),
+    [0, 0, 0, 0, 0, null, false]);
 
 console.log(fail ? `\n❌ ${fail} 項失敗` : '\n全部通過');
 if (typeof process !== 'undefined' && process.exit) process.exit(fail ? 1 : 0);

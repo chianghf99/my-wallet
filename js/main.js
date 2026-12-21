@@ -1,6 +1,6 @@
 import { db, auth, rtdb } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
-import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, FUTURES_FEE_PRODUCTS, normalizeFuturesFeeMap, calcFuturesLegCost, calcFuturesRolloverCost, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
+import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, FUTURES_FEE_PRODUCTS, normalizeFuturesFeeMap, calcFuturesLegCost, calcFuturesRolloverCost, rolloverCostOf, summarizeRolloverCosts, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
 import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
 import { buildSubscriptionPayload, resolveLiveStockUpdate, resolveLiveFuturesUpdate, classifyBridgeHealth } from './utils/live-quotes.js';
 import { stockChangelog } from './changelog.js';
@@ -745,6 +745,10 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     }
                     return { gross, fee, net: gross - fee, count, hasUsd };
                 });
+
+                // v6.4.0: 獨立的期間轉倉成本統計（摩擦費用 + 價差成本／紅利 + 等效年化轉倉率），不與已實現損益重複計算
+                const futuresRolloverSummary = computed(() => summarizeRolloverCosts(futuresRolloverRecords.value, exchangeRate.value));
+                const rolloverInfoOf = (tx) => rolloverCostOf(tx);
 
                 const grandTotalAssets = computed(() => portfolio.value.grandTotalAssets);
                 // 曝險總額：正2 等槓桿 ETF 以 multiplier 放大
@@ -4879,7 +4883,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     futuresMargin, futuresPositions, showFuturesModal, futuresForm, showFuturesMarginModal, futuresMarginForm, futuresLoading, futuresTransactions,
                     futuresTotalUnrealizedPnL, futuresDailyChange, futuresEquity, futuresTotalMarginUsed, futuresTotalExposure, futuresRiskRatio, futuresRiskMetrics, futuresLeverageRatio,
                     openFuturesModal, saveFuturesPosition, deleteFuturesPosition, closeFuturesPosition, rollFuturesPosition, applyRollSpread, onRollClosePriceInput, showFuturesActionModal, futuresActionForm, submitFuturesAction, openFuturesMarginModal, adjustFuturesMargin, autoFetchTaiexIndexPrice, fetchFuturesPricesDirect, onFuturesSymbolChange, onFuturesContractsChange, deleteFuturesTransaction, futuresHistoryTab, getFuturesDisplayName, futuresTotalMarginCashTwd,
-                    futuresHistoryRange, futuresHistoryStart, futuresHistoryEnd, futuresHistoryBounds, futuresHistoryFiltered, futuresCloseRecords, futuresRolloverRecords, futuresRealizedSummary,
+                    futuresHistoryRange, futuresHistoryStart, futuresHistoryEnd, futuresHistoryBounds, futuresHistoryFiltered, futuresCloseRecords, futuresRolloverRecords, futuresRealizedSummary, futuresRolloverSummary, rolloverInfoOf,
                     editingFuturesFeeId, editingFuturesFeeValue, startEditFuturesFee, cancelEditFuturesFee, saveFuturesFee,
                     futuresMarginInfo, futuresMarginAsOf, futuresStaleMarginPositions,
                     futuresFeeRates, showFuturesFeeModal, futuresFeeForm, futuresFeeProducts, futuresFeeConfiguredCount,

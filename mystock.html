@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.3.1</title>
+    <title>我的投資組合 | Portfolio v6.4.0</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -2760,6 +2760,65 @@
                                          導致上面的合計看起來對不起來。展期＝近月真的平掉了，損益當然要認列。 -->
                                     <span class="text-[10px] text-gray-400">近月損益已計入上方的期間已實現合計；建立的遠月部位以「遠月建倉價」為新成本</span>
                                 </div>
+                                <!-- v6.4.0: 獨立的期間轉倉成本統計（與已實現損益分開，不重複扣算） -->
+                                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4 p-3 rounded-lg bg-gray-50/80 dark:bg-gray-800/60 border border-amber-200/60 dark:border-amber-900/40">
+                                    <div>
+                                        <div class="text-[10px] text-gray-500 dark:text-gray-400 mb-0.5">轉倉摩擦（手續費＋稅）</div>
+                                        <div class="text-sm font-bold text-orange-500 dark:text-orange-400">
+                                            <span v-if="showPrivacy">{{ formatCurrency(futuresRolloverSummary.fee, 'TWD') }}</span>
+                                            <span v-else>****</span>
+                                        </div>
+                                        <div class="text-[10px] text-gray-400 mt-0.5">
+                                            {{ futuresRolloverSummary.count }} 筆 · {{ futuresRolloverSummary.totalLots }} 口
+                                            <span v-if="futuresRolloverSummary.annualizedFeePct !== null">· 年化 {{ futuresRolloverSummary.annualizedFeePct.toFixed(2) }}%</span>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div class="text-[10px] text-gray-500 dark:text-gray-400 mb-0.5">累計轉倉價差</div>
+                                        <div class="text-sm font-bold"
+                                            :class="futuresRolloverSummary.spreadCost > 0 ? 'text-orange-500 dark:text-orange-400' : futuresRolloverSummary.spreadCost < 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'">
+                                            <template v-if="showPrivacy">
+                                                <span v-if="futuresRolloverSummary.spreadCost > 0">成本 {{ formatCurrency(futuresRolloverSummary.spreadCost, 'TWD') }}</span>
+                                                <span v-else-if="futuresRolloverSummary.spreadCost < 0">紅利 {{ formatCurrency(Math.abs(futuresRolloverSummary.spreadCost), 'TWD') }}</span>
+                                                <span v-else>NT$ 0</span>
+                                            </template>
+                                            <span v-else>****</span>
+                                        </div>
+                                        <div class="text-[10px] text-gray-400 mt-0.5">
+                                            {{ futuresRolloverSummary.spreadCost > 0 ? '淨價差成本（墊高成本）' : futuresRolloverSummary.spreadCost < 0 ? '淨價差紅利（降低成本）' : '平價差' }}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div class="text-[10px] text-gray-500 dark:text-gray-400 mb-0.5">綜合轉倉效果（價差＋摩擦）</div>
+                                        <div class="text-sm font-bold"
+                                            :class="futuresRolloverSummary.totalCost > 0 ? 'text-red-500 dark:text-red-400' : futuresRolloverSummary.totalCost < 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'">
+                                            <template v-if="showPrivacy">
+                                                <span v-if="futuresRolloverSummary.totalCost > 0">淨成本 {{ formatCurrency(futuresRolloverSummary.totalCost, 'TWD') }}</span>
+                                                <span v-else-if="futuresRolloverSummary.totalCost < 0">淨紅利 {{ formatCurrency(Math.abs(futuresRolloverSummary.totalCost), 'TWD') }}</span>
+                                                <span v-else>NT$ 0</span>
+                                            </template>
+                                            <span v-else>****</span>
+                                        </div>
+                                        <div class="text-[10px] text-gray-400 mt-0.5">價差不另扣現金，僅手續費/稅扣保證金</div>
+                                    </div>
+                                    <div>
+                                        <div class="text-[10px] text-gray-500 dark:text-gray-400 mb-0.5">等效年化轉倉率</div>
+                                        <div class="text-sm font-bold"
+                                            :class="futuresRolloverSummary.annualizedPct > 0 ? 'text-red-500 dark:text-red-400' : futuresRolloverSummary.annualizedPct < 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'">
+                                            <template v-if="futuresRolloverSummary.annualizedPct !== null">
+                                                {{ futuresRolloverSummary.annualizedPct > 0 ? '+' : '' }}{{ futuresRolloverSummary.annualizedPct.toFixed(2) }}% / 年
+                                            </template>
+                                            <span v-else>-</span>
+                                        </div>
+                                        <div class="text-[10px] text-gray-400 mt-0.5">
+                                            {{ futuresRolloverSummary.annualizedPct < 0 ? '淨轉倉紅利率（負值＝賺價差）' : '淨持有成本率，可對照 ETF 內扣費' }}
+                                        </div>
+                                    </div>
+                                    <div class="col-span-2 md:col-span-4 text-[10px] text-gray-400">
+                                        ※ 轉倉價差反映遠月成本線墊高（成本）或壓低（紅利），不重複計入已實現損益；僅「手續費＋稅」自保證金扣除。
+                                        <span v-if="futuresRolloverSummary.hasUsd">含美元計價展期，已用目前匯率（{{ exchangeRate }}）換算為台幣。</span>
+                                    </div>
+                                </div>
                                 <div class="hidden md:block overflow-x-auto">
                                     <table class="w-full text-xs text-left">
                                         <thead class="bg-amber-50 dark:bg-amber-900/20 text-gray-500 dark:text-gray-400 uppercase font-medium">
@@ -2771,6 +2830,7 @@
                                                 <th class="px-4 py-2 text-center">近月→遠月</th>
                                                 <th class="px-4 py-2 text-right">近月平倉價</th>
                                                 <th class="px-4 py-2 text-right">遠月建倉價</th>
+                                                <th class="px-4 py-2 text-right">轉倉價差</th>
                                                 <th class="px-4 py-2 text-right">近月損益</th>
                                                 <th class="px-4 py-2 text-right">手續費</th>
                                                 <th class="px-4 py-2 text-right">淨額（進保證金）</th>
@@ -2795,6 +2855,19 @@
                                                 </td>
                                                 <td class="px-4 py-2 text-right">{{ formatNumber(tx.closePrice) }}</td>
                                                 <td class="px-4 py-2 text-right">{{ formatNumber(tx.openPrice) }}</td>
+                                                <td class="px-4 py-2 text-right">
+                                                    <template v-if="showPrivacy && rolloverInfoOf(tx)">
+                                                        <div :class="rolloverInfoOf(tx).spreadCost > 0 ? 'text-orange-500 dark:text-orange-400' : rolloverInfoOf(tx).spreadCost < 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'">
+                                                            <span v-if="rolloverInfoOf(tx).spreadCost > 0">成本 {{ formatNumber(rolloverInfoOf(tx).spreadCost) }}</span>
+                                                            <span v-else-if="rolloverInfoOf(tx).spreadCost < 0">紅利 {{ formatNumber(Math.abs(rolloverInfoOf(tx).spreadCost)) }}</span>
+                                                            <span v-else>0</span>
+                                                        </div>
+                                                        <div v-if="rolloverInfoOf(tx).spreadPoints !== null" class="text-[10px] text-gray-400">
+                                                            {{ rolloverInfoOf(tx).spreadPoints > 0 ? '+' : '' }}{{ formatNumber(rolloverInfoOf(tx).spreadPoints) }} 點
+                                                        </div>
+                                                    </template>
+                                                    <span v-else class="text-gray-400">****</span>
+                                                </td>
                                                 <td class="px-4 py-2 text-right" :class="getPnlClass(tx.nearMonthPnL)">
                                                     <span v-if="showPrivacy">{{ formatNumber(tx.nearMonthPnL) }} ({{ tx.currency }})</span>
                                                     <span v-else>****</span>
@@ -2842,9 +2915,19 @@
                                                 <span v-else>****</span>
                                             </div>
                                         </div>
-                                        <div class="flex justify-between items-center text-[11px] text-gray-500 dark:text-gray-400 pt-1 border-t border-amber-100 dark:border-amber-900/30">
-                                            <span class="font-mono">平 {{ formatNumber(tx.closePrice) }} / 建 {{ formatNumber(tx.openPrice) }}</span>
-                                            <div class="flex items-center gap-2">
+                                        <div class="flex justify-between items-center text-[11px] text-gray-500 dark:text-gray-400 pt-1 border-t border-amber-100 dark:border-amber-900/30 gap-2">
+                                            <div class="min-w-0">
+                                                <div class="font-mono">平 {{ formatNumber(tx.closePrice) }} / 建 {{ formatNumber(tx.openPrice) }}</div>
+                                                <div v-if="showPrivacy && rolloverInfoOf(tx)" class="text-[10px] mt-0.5"
+                                                    :class="rolloverInfoOf(tx).spreadCost > 0 ? 'text-orange-500 dark:text-orange-400' : rolloverInfoOf(tx).spreadCost < 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'">
+                                                    價差
+                                                    <span v-if="rolloverInfoOf(tx).spreadCost > 0">成本 {{ formatNumber(rolloverInfoOf(tx).spreadCost) }}</span>
+                                                    <span v-else-if="rolloverInfoOf(tx).spreadCost < 0">紅利 {{ formatNumber(Math.abs(rolloverInfoOf(tx).spreadCost)) }}</span>
+                                                    <span v-else>0</span>
+                                                    <span v-if="rolloverInfoOf(tx).spreadPoints !== null" class="text-gray-400 ml-1">({{ rolloverInfoOf(tx).spreadPoints > 0 ? '+' : '' }}{{ formatNumber(rolloverInfoOf(tx).spreadPoints) }} 點)</span>
+                                                </div>
+                                            </div>
+                                            <div class="flex items-center gap-2 shrink-0">
                                                 <button @click="openFuturesTxEdit(tx)" class="text-amber-600">編輯</button>
                                                 <button @click="deleteFuturesTransaction(tx)" class="text-red-500">刪除</button>
                                             </div>

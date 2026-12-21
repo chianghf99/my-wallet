@@ -192,6 +192,100 @@ export const calcFuturesRolloverCost = ({ symbol, closePrice, openPrice, lots, m
     };
 };
 
+/**
+ * 計算單筆展期紀錄的轉倉價差成本與摩擦費用（原幣別）。
+ *
+ * 符號慣例與既有 Firestore 的 `rollSpread` 一致：
+ *   正值 = 成本（做多正價差墊高遠月成本，或做空逆價差壓低空單成本）
+ *   負值 = 紅利（做多逆價差壓低遠月成本，例如除息季貼水）
+ *
+ * 注意：轉倉價差不是額外扣的現金，它已反映在遠月建倉價；
+ * 只有 `fee`（手續費 + 交易稅）會實際從保證金扣除。兩者獨立整理，
+ * 不可重複計入已實現損益。
+ */
+export const rolloverCostOf = (tx) => {
+    if (!tx || typeof tx !== 'object') return null;
+    const isShort = tx.direction === 'short';
+    const closePrice = Number(tx.closePrice) || 0;
+    const openPrice = Number(tx.openPrice) || 0;
+    const contracts = Number(tx.contracts) || 0;
+    const multiplier = Number(tx.multiplier) || CONTRACT_MULTIPLIERS[normalizeFeeSymbol(tx.symbol)] || 0;
+
+    const spreadPoints = closePrice > 0 && openPrice > 0
+        ? Number((isShort ? closePrice - openPrice : openPrice - closePrice).toFixed(4))
+        : null;
+
+    const hasStoredSpread = tx.rollSpread !== undefined && tx.rollSpread !== null && isFinite(Number(tx.rollSpread));
+    const spreadCost = hasStoredSpread
+        ? Number(tx.rollSpread)
+        : (spreadPoints !== null && contracts > 0 && multiplier > 0 ? spreadPoints * contracts * multiplier : 0);
+
+    const fee = Math.max(0, Number(tx.fee) || 0);
+    const totalCost = spreadCost + fee;
+    const refPrice = closePrice > 0 ? closePrice : openPrice;
+    const notional = refPrice > 0 && contracts > 0 && multiplier > 0 ? refPrice * contracts * multiplier : 0;
+
+    let spanMonths = 1;
+    const mFrom = String(tx.fromExpiry || '').match(/^(\d{4})-(\d{2})/);
+    const mTo = String(tx.toExpiry || '').match(/^(\d{4})-(\d{2})/);
+    if (mFrom && mTo) {
+        const diff = (+mTo[1] - +mFrom[1]) * 12 + (+mTo[2] - +mFrom[2]);
+        if (diff >= 1 && diff <= 12) spanMonths = diff;
+    }
+
+    const costPct = notional > 0 ? (totalCost / notional) * 100 : null;
+    return { spreadPoints, spreadCost, fee, totalCost, notional, spanMonths, costPct };
+};
+
+/**
+ * 彙總期間內多筆展期紀錄的轉倉成本（換算為台幣），並估算等效年化轉倉率。
+ *
+ * 年化率採名目曝險 × 跨月數加權：`sum(cost) / sum(notional * spanMonths) * 12 * 100`，
+ * 因此與口數大小、部分拆單無關，跨季展期（如 12 月 → 3 月）亦能正確分攤月數。
+ */
+export const summarizeRolloverCosts = (records = [], exchangeRate = 32.5) => {
+    const fx = Number(exchangeRate) > 0 ? Number(exchangeRate) : 32.5;
+    let count = 0;
+    let totalLots = 0;
+    let spreadCost = 0;
+    let fee = 0;
+    let totalNotionalMonths = 0;
+    let hasUsd = false;
+
+    if (Array.isArray(records)) {
+        for (const tx of records) {
+            if (!tx || tx.type !== 'rollover') continue;
+            const info = rolloverCostOf(tx);
+            if (!info) continue;
+            const rate = tx.currency === 'USD' ? fx : 1;
+            if (tx.currency === 'USD') hasUsd = true;
+            count++;
+            totalLots += Number(tx.contracts) || 0;
+            spreadCost += info.spreadCost * rate;
+            fee += info.fee * rate;
+            totalNotionalMonths += info.notional * rate * info.spanMonths;
+        }
+    }
+
+    const totalCost = spreadCost + fee;
+    const annualizedPct = totalNotionalMonths > 0 ? (totalCost / totalNotionalMonths) * 12 * 100 : null;
+    const annualizedFeePct = totalNotionalMonths > 0 ? (fee / totalNotionalMonths) * 12 * 100 : null;
+    const annualizedSpreadPct = totalNotionalMonths > 0 ? (spreadCost / totalNotionalMonths) * 12 * 100 : null;
+
+    return {
+        count,
+        totalLots,
+        spreadCost,
+        fee,
+        totalCost,
+        totalNotionalMonths,
+        annualizedPct,
+        annualizedFeePct,
+        annualizedSpreadPct,
+        hasUsd
+    };
+};
+
 /** 新增部位時要帶入的預設值；查無代號回傳 null */
 export const futuresDefaultsFor = (symbol) => {
     const m = TAIFEX_MARGINS.products[symbol];

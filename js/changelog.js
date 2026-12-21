@@ -13,6 +13,13 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.7.0", date: "2026-12-22",
+        items: [
+            "<strong>Phase 2 模組化重構（<code>useBackup.js</code>）</strong>：將備份／還原／Google Drive 同步／Excel 匯出與資料清除邏輯自 <code>js/main.js</code> 抽離為 <code>js/utils/backup.js</code>（純函式）與 <code>js/composables/useBackup.js</code>，並以單一 <code>BACKUP_COLLECTIONS</code> 清單統一管理 11 個集合，消除重複程式碼。",
+            "<strong>修復備份與還原 5 項問題</strong>：(1) JSON 備份新增 <code>_meta</code> 版本標記並統一檔名前綴（Drive Picker 改搜 <code>portfolio_</code> 相容舊檔）；(2) 本機下載改用 <code>Blob</code> + <code>ObjectURL</code> 避免大型備份超過 <code>data:</code> URI 上限；(3) 還原時自動將序列化 Firestore <code>Timestamp</code> 轉回實例，保護 <code>.toMillis()</code> 邏輯；(4) 還原前先驗證格式並顯示備份時間、版本與各類筆數摘要；(5) Excel 完整匯出補齊期貨部位、期貨紀錄（含轉倉價差）、共同基金與房地產欄位，並於交易紀錄新增「單價」欄。"
+        ]
+    },
+    {
         version: "v6.6.1", date: "2026-12-22",
         items: [
             "<strong>基金加碼預設連動活存扣款（可勾選）</strong>：定期定額／加碼視窗新增「同步自帳本活存扣除」核取方塊（預設勾選），以 <code>db.batch()</code> 原子寫入基金部位與活存餘額；未勾選則供外部帳戶扣款使用。",

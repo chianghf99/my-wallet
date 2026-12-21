@@ -5,6 +5,7 @@ import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsM
 import { cnyesFundSearchUrl, cnyesFundDetailUrl, parseCnyesFundSearch, parseCnyesFundQuote, calcFundMarketValue, isAutoTrackedFund, applyFundDcaAddition } from './utils/funds.js';
 import { buildSubscriptionPayload, resolveLiveStockUpdate, resolveLiveFuturesUpdate, classifyBridgeHealth } from './utils/live-quotes.js';
 import { stockChangelog } from './changelog.js';
+import { useBackup } from './composables/useBackup.js';
 
 import { 
     user, stocks, exchangeRate, exchangeRateConfirmed, lastUpdated, loadingTarget, isLoading, viewMode, isMobile, showPrivacy, defaultPrivacyHidden, hideZeroShares, showSettingsModal, isDarkMode, activeSection, showChangelog, toasts, formErrors, showLeverageNotes, autoBackupEnabled, autoBackupIntervalDays, lastBackupAt, showBackupReminder, stockStates, sectionLoading, showStockNoteModal, stockNoteForm, showHistoryModal, historyRecords, historyFilterYear, availableYears, historyFilterMonth, historyOnlyEdited, showDeleteModal, pendingDeleteTx, showEditTxModal, editTxForm, showHistoryEditModalVisible, historyEditForm, showBulkHistoryModal, bulkHistoryForm, bulkHistoryBusy, notes, showNoteModalVisible, noteForm, loanList, showLoanMgrModal, inlineNewLoan, inlineLoanName, loanForm, cashData, prevDayData, realEstateList, showRealEstateModal, realEstateForm, chartStartDate, chartEndDate, chartPnl, currentRange, divRange, divSearchQuery, divStartDate, divEndDate, realizedStartDate, realizedEndDate, transStartDate, transEndDate, transFilterType, transSearchQuery, sortKeyTrans, sortOrderTrans, sortKeyDiv, sortOrderDiv, realizedGains, realizedSearchQuery, sortKeyRealized, sortOrderRealized, realizedRange, dividendRecords, transactionHistory, showModal, isEditing, form, showTransModal, isFundMode, isLoanMode, loanCashMode, transForm,
@@ -361,7 +362,6 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         _initialStocksReady = false; _initialCashReady = false;
                     }, 600);
                 };
-                const fileInput = ref(null);
                 let chartInstance = null, pieTwInstance = null, pieUsInstance = null, monthlyProfitChartInstance = null;
                 let unsubscribe = null, unsubscribeTrans = null, unsubscribeCash = null, unsubscribeNotes = null, unsubscribeLoans = null;
                 
@@ -1011,51 +1011,6 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     localStorage.setItem('autoBackupIntervalDays', autoBackupIntervalDays.value);
                     checkBackupReminder();
                 };
-
-                // --- v5.10.0: 自動備份提醒 ---
-                // 註：Google Drive 備份要走 OAuth 彈窗，瀏覽器規定必須由使用者手勢觸發，
-                // 靜態網頁沒辦法在背景靜默備份，所以這裡做的是「到期跳提醒、一鍵完成」。
-                const daysSinceBackup = computed(() => {
-                    if (!lastBackupAt.value) return null;
-                    const diff = Date.now() - new Date(lastBackupAt.value).getTime();
-                    return Math.floor(diff / 86400000);
-                });
-
-                const checkBackupReminder = () => {
-                    if (!autoBackupEnabled.value || !user.value) { showBackupReminder.value = false; return; }
-                    const days = daysSinceBackup.value;
-                    showBackupReminder.value = (days === null) || (days >= autoBackupIntervalDays.value);
-                };
-
-                const markBackupDone = async () => {
-                    const now = new Date().toISOString();
-                    lastBackupAt.value = now;
-                    try { localStorage.setItem('lastBackupAt', now); } catch (e) { /* 忽略 */ }
-                    showBackupReminder.value = false;
-                    if (user.value) {
-                        // 存雲端，換裝置時才知道上次備份是什麼時候
-                        db.collection('users').doc(user.value.uid).collection('settings').doc('config')
-                            .set({ lastBackupAt: now }, { merge: true })
-                            .catch(e => console.warn('[備份] 寫入備份時間失敗', e));
-                    }
-                };
-
-                const loadBackupState = async (uid) => {
-                    try {
-                        const doc = await db.collection('users').doc(uid).collection('settings').doc('config').get();
-                        const remote = doc.exists ? doc.data().lastBackupAt : null;
-                        // 本機與雲端取比較新的那個（可能在別台電腦備份過）
-                        if (remote && (!lastBackupAt.value || new Date(remote) > new Date(lastBackupAt.value))) {
-                            lastBackupAt.value = remote;
-                            try { localStorage.setItem('lastBackupAt', remote); } catch (e) { /* 忽略 */ }
-                        }
-                    } catch (e) {
-                        console.warn('[備份] 讀取上次備份時間失敗', e);
-                    }
-                    checkBackupReminder();
-                };
-
-                const dismissBackupReminder = () => { showBackupReminder.value = false; };
 
                 watch(isDarkMode, () => {
                     if (activeSection.value === 'overview') {
@@ -3135,244 +3090,39 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 const login = () => auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(alert);
                 const logout = () => auth.signOut();
 
-                // --- 5. 匯出/匯入/清除 ---
-
-                // v3.9.0: Google Drive 相關
-                const driveLoading = ref(false);
-                const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-                const PICKER_API_KEY = 'AIzaSyAh94_Z-wA_riNIXmn_btCXbTtaZny1CQg'; // 同 Firebase API Key
-
-                // 取得含 Drive scope 的 Google access token
-                const getDriveAccessToken = async () => {
-                    const provider = new firebase.auth.GoogleAuthProvider();
-                    provider.addScope(DRIVE_SCOPE);
-                    const result = await auth.signInWithPopup(provider);
-                    return result.credential.accessToken;
-                };
-
-                // 載入 gapi (picker)
-                const loadGapi = () => new Promise((resolve, reject) => {
-                    if (typeof gapi === 'undefined') return reject(new Error('Google API 未載入'));
-                    gapi.load('picker', { callback: resolve, onerror: reject });
+                // --- 5. 匯出/匯入/清除（Phase 2: 抽至 js/composables/useBackup.js）---
+                const {
+                    driveLoading,
+                    fileInput,
+                    daysSinceBackup,
+                    checkBackupReminder,
+                    markBackupDone,
+                    loadBackupState,
+                    dismissBackupReminder,
+                    exportData,
+                    exportDataToDrive,
+                    importFromDrive,
+                    exportSimplifiedPortfolio,
+                    exportToExcel,
+                    triggerImport,
+                    handleImport,
+                    clearAllUserData
+                } = useBackup({
+                    twStats,
+                    usStats,
+                    twStockList,
+                    usStockList,
+                    grandTotalValue,
+                    grandTotalAssets,
+                    grandTotalPnL,
+                    totalLoanBalance,
+                    futuresEquity,
+                    mutualFundTotalValue,
+                    realEstateTotalMarket,
+                    toastOk,
+                    toastErr,
+                    logout
                 });
-
-                // v3.9.0: 備份到 Google Drive
-                const exportDataToDrive = async () => {
-                    if (!user.value || driveLoading.value) return;
-                    driveLoading.value = true;
-                    try {
-                        const accessToken = await getDriveAccessToken();
-                        const uid = user.value.uid;
-                        const allStocks = await db.collection('users').doc(uid).collection('stocks').get();
-                        const allTrans = await db.collection('users').doc(uid).collection('transactions').get();
-                        const allRealized = await db.collection('users').doc(uid).collection('realized_gains').get();
-                        const allDividends = await db.collection('users').doc(uid).collection('dividends').get();
-                        const allHistory = await db.collection('users').doc(uid).collection('history').orderBy('date').get();
-                        const allNotes = await db.collection('users').doc(uid).collection('notes').get();
-                        const allLoans = await db.collection('users').doc(uid).collection('loans').get();
-                        const allRealEstate = await db.collection('users').doc(uid).collection('real_estate').get();
-                        const cashDoc = await db.collection('users').doc(uid).collection('portfolio').doc('cash').get();
-                        // v5.x bug fix: 備份原本漏掉期貨與基金，還原時會少這兩塊資料
-                        const allFuturesPositions = await db.collection('users').doc(uid).collection('futures_positions').get();
-                        const allFuturesTransactions = await db.collection('users').doc(uid).collection('futures_transactions').get();
-                        const allFunds = await db.collection('users').doc(uid).collection('funds').get();
-                        const futuresMarginDoc = await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').get();
-                        const settingsConfigDoc = await db.collection('users').doc(uid).collection('settings').doc('config').get();
-                        const obj = {
-                            stocks: allStocks.docs.map(d => ({ id: d.id, ...d.data() })),
-                            transactions: allTrans.docs.map(d => ({ id: d.id, ...d.data() })),
-                            realized: allRealized.docs.map(d => ({ id: d.id, ...d.data() })),
-                            dividends: allDividends.docs.map(d => ({ id: d.id, ...d.data() })),
-                            history: allHistory.docs.map(d => d.data()),
-                            cash: cashDoc.exists ? cashDoc.data() : { twd: 0, usd: 0, loan: 0 },
-                            notes: allNotes.docs.map(d => ({ id: d.id, ...d.data() })),
-                            loans: allLoans.docs.map(d => ({ id: d.id, ...d.data() })),
-                            real_estate: allRealEstate.docs.map(d => ({ id: d.id, ...d.data() })),
-                            futures_positions: allFuturesPositions.docs.map(d => ({ id: d.id, ...d.data() })),
-                            futures_transactions: allFuturesTransactions.docs.map(d => ({ id: d.id, ...d.data() })),
-                            funds: allFunds.docs.map(d => ({ id: d.id, ...d.data() })),
-                            futures_margin: futuresMarginDoc.exists ? futuresMarginDoc.data() : { twd: 0, usd: 0 },
-                            futures_fees: normalizeFuturesFeeMap(settingsConfigDoc.exists ? settingsConfigDoc.data().futuresFees : null)
-                        };
-                        const fileName = `portfolio_BACKUP_${getLocalDate()}.json`;
-                        const jsonStr = JSON.stringify(obj, null, 2);
-                        const metadata = { name: fileName, mimeType: 'application/json' };
-                        const form = new FormData();
-                        form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-                        form.append('file', new Blob([jsonStr], { type: 'application/json' }));
-                        const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-                            method: 'POST',
-                            headers: { Authorization: `Bearer ${accessToken}` },
-                            body: form
-                        });
-                        if (!res.ok) throw new Error(`Drive 上傳失敗：${res.status}`);
-                        await markBackupDone();
-                        toastOk(`備份成功，已存至 Google 雲端硬碟：${fileName}`);
-                    } catch (err) {
-                        console.error('[Drive Backup]', err);
-                        toastErr('備份失敗：' + err.message);
-                    } finally {
-                        driveLoading.value = false;
-                    }
-                };
-
-                // v3.9.0: 從 Google Drive 匯入（用 Picker 選檔）
-                const importFromDrive = async () => {
-                    if (!user.value || driveLoading.value) return;
-                    driveLoading.value = true;
-                    try {
-                        const accessToken = await getDriveAccessToken();
-                        await loadGapi();
-                        await new Promise((resolve, reject) => {
-                            const picker = new google.picker.PickerBuilder()
-                                .setOAuthToken(accessToken)
-                                .setDeveloperKey(PICKER_API_KEY)
-                                .addView(
-                                    new google.picker.DocsView()
-                                        .setMimeTypes('application/json')
-                                        .setQuery('portfolio_BACKUP')
-                                )
-                                .setTitle('選取備份檔案')
-                                .setCallback(async (data) => {
-                                    if (data.action === google.picker.Action.CANCEL) {
-                                        driveLoading.value = false;
-                                        return resolve();
-                                    }
-                                    if (data.action !== google.picker.Action.PICKED) return;
-                                    try {
-                                        const fileId = data.docs[0].id;
-                                        const res = await fetch(
-                                            `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
-                                            { headers: { Authorization: `Bearer ${accessToken}` } }
-                                        );
-                                        if (!res.ok) throw new Error(`下載失敗：${res.status}`);
-                                        const json = await res.json();
-                                        if (!confirm(`警告：這將使用備份檔案中的資料更新您的資產紀錄。\n\n若 ID 相同將覆蓋舊資料，ID 不同則新增。\n\n確定要執行還原嗎？`)) {
-                                            driveLoading.value = false;
-                                            return resolve();
-                                        }
-                                        loadingTarget.value = 'import';
-                                        const uid = user.value.uid;
-                                        const batchLimit = 400;
-                                        const restoreCol = async (colName, dataArr) => {
-                                            if (!dataArr || !Array.isArray(dataArr)) return;
-                                            const chunks = [];
-                                            for (let i = 0; i < dataArr.length; i += batchLimit) chunks.push(dataArr.slice(i, i + batchLimit));
-                                            for (const chunk of chunks) {
-                                                const batch = db.batch();
-                                                chunk.forEach(item => {
-                                                    if (item.id) {
-                                                        const { id, ...data } = item;
-                                                        batch.set(db.collection('users').doc(uid).collection(colName).doc(id), data, { merge: true });
-                                                    }
-                                                });
-                                                await batch.commit();
-                                            }
-                                        };
-                                        await restoreCol('stocks', json.stocks);
-                                        await restoreCol('transactions', json.transactions);
-                                        await restoreCol('realized_gains', json.realized);
-                                        await restoreCol('dividends', json.dividends);
-                                        await restoreCol('notes', json.notes);
-                                        await restoreCol('loans', json.loans);
-                                        await restoreCol('real_estate', json.real_estate);
-                                        await restoreCol('futures_positions', json.futures_positions);
-                                        await restoreCol('futures_transactions', json.futures_transactions);
-                                        await restoreCol('funds', json.funds);
-                                        if (json.history && Array.isArray(json.history)) {
-                                            const chunks = [];
-                                            for (let i = 0; i < json.history.length; i += batchLimit) chunks.push(json.history.slice(i, i + batchLimit));
-                                            for (const chunk of chunks) {
-                                                const batch = db.batch();
-                                                chunk.forEach(h => { if (h.date) batch.set(db.collection('users').doc(uid).collection('history').doc(h.date), h, { merge: true }); });
-                                                await batch.commit();
-                                            }
-                                        }
-                                        if (json.cash) await db.collection('users').doc(uid).collection('portfolio').doc('cash').set(json.cash, { merge: true });
-                                        if (json.futures_margin) await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').set(json.futures_margin, { merge: true });
-                                        if (json.futures_fees && typeof json.futures_fees === 'object') await db.collection('users').doc(uid).collection('settings').doc('config').set({ futuresFees: normalizeFuturesFeeMap(json.futures_fees) }, { merge: true });
-                                        alert('還原成功！頁面將重新整理。');
-                                        location.reload();
-                                    } catch (e) {
-                                        console.error('[Drive Import]', e);
-                                        toastErr('還原失敗：' + e.message);
-                                        loadingTarget.value = null;
-                                        driveLoading.value = false;
-                                    }
-                                    resolve();
-                                })
-                                .build();
-                            picker.setVisible(true);
-                        });
-                    } catch (err) {
-                        console.error('[Drive Import]', err);
-                        toastErr('Drive 匯入失敗：' + err.message);
-                        driveLoading.value = false;
-                    }
-                };
-
-                // --- 本機檔案匯出／匯入與資料清除 ---
-                const exportData = async () => { if (!user.value) return; const uid = user.value.uid; const allStocks = await db.collection('users').doc(uid).collection('stocks').get(); const allTrans = await db.collection('users').doc(uid).collection('transactions').get(); const allRealized = await db.collection('users').doc(uid).collection('realized_gains').get(); const allDividends = await db.collection('users').doc(uid).collection('dividends').get(); const allHistory = await db.collection('users').doc(uid).collection('history').orderBy('date').get(); const allNotes = await db.collection('users').doc(uid).collection('notes').get(); const allLoans = await db.collection('users').doc(uid).collection('loans').get(); const allRealEstate = await db.collection('users').doc(uid).collection('real_estate').get(); const cashDoc = await db.collection('users').doc(uid).collection('portfolio').doc('cash').get(); const allFuturesPositions = await db.collection('users').doc(uid).collection('futures_positions').get(); const allFuturesTransactions = await db.collection('users').doc(uid).collection('futures_transactions').get(); const allFunds = await db.collection('users').doc(uid).collection('funds').get(); const futuresMarginDoc = await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').get(); const settingsConfigDoc = await db.collection('users').doc(uid).collection('settings').doc('config').get(); const obj = { stocks: allStocks.docs.map(d => ({ id: d.id, ...d.data() })), transactions: allTrans.docs.map(d => ({ id: d.id, ...d.data() })), realized: allRealized.docs.map(d => ({ id: d.id, ...d.data() })), dividends: allDividends.docs.map(d => ({ id: d.id, ...d.data() })), history: allHistory.docs.map(d => d.data()), cash: cashDoc.exists ? cashDoc.data() : { twd: 0, usd: 0, loan: 0 }, notes: allNotes.docs.map(d => ({ id: d.id, ...d.data() })), loans: allLoans.docs.map(d => ({ id: d.id, ...d.data() })), real_estate: allRealEstate.docs.map(d => ({ id: d.id, ...d.data() })), futures_positions: allFuturesPositions.docs.map(d => ({ id: d.id, ...d.data() })), futures_transactions: allFuturesTransactions.docs.map(d => ({ id: d.id, ...d.data() })), funds: allFunds.docs.map(d => ({ id: d.id, ...d.data() })), futures_margin: futuresMarginDoc.exists ? futuresMarginDoc.data() : { twd: 0, usd: 0 }, futures_fees: normalizeFuturesFeeMap(settingsConfigDoc.exists ? settingsConfigDoc.data().futuresFees : null) }; const a = document.createElement('a'); a.href = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(obj, null, 2)); a.download = `portfolio_FULL_BACKUP_${getLocalDate()}.json`; document.body.appendChild(a); a.click(); a.remove(); await markBackupDone(); };
-
-                const exportSimplifiedPortfolio = () => {
-                    if (!user.value) return;
-                    if (typeof XLSX === 'undefined') {
-                        toastErr('Excel 元件載入失敗，請檢查網路連線');
-                        return;
-                    }
-                    const twHoldings = twStockList.value.filter(s => s.shares > 0);
-                    const usHoldings = usStockList.value.filter(s => s.shares > 0);
-                    const maxLen = Math.max(twHoldings.length, usHoldings.length);
-                    const data = [['台股代號', '股數', '美股代號', '股數']];
-                    for (let i = 0; i < maxLen; i++) {
-                        const tw = twHoldings[i] || {};
-                        const us = usHoldings[i] || {};
-                        data.push([
-                            tw.symbol || '',
-                            tw.shares !== undefined && tw.shares !== null ? tw.shares : '',
-                            us.symbol || '',
-                            us.shares !== undefined && us.shares !== null ? us.shares : ''
-                        ]);
-                    }
-                    const wb = XLSX.utils.book_new();
-                    const ws = XLSX.utils.aoa_to_sheet(data);
-                    XLSX.utils.book_append_sheet(wb, ws, "持股清單 Portfolio");
-                    XLSX.writeFile(wb, `Portfolio_Simplified_${getLocalDate()}.xlsx`);
-                };
-
-                const exportToExcel = async () => { if (!user.value) return; if (typeof XLSX === 'undefined') { toastErr('Excel 元件載入失敗，請檢查網路連線'); return; } const uid = user.value.uid; const wb = XLSX.utils.book_new(); const summaryData = [['項目', '金額 (TWD)', '金額 (USD)'], ['總淨資產 (Net Worth)', grandTotalValue.value, grandTotalValue.value / exchangeRate.value], ['台股部位', twStats.value.value, twStats.value.value / exchangeRate.value], ['美股部位', usStats.value.value * exchangeRate.value, usStats.value.value], ['台幣現金', cashData.value.twd, cashData.value.twd / exchangeRate.value], ['美金現金', cashData.value.usd * exchangeRate.value, cashData.value.usd], ['總負債 (Loans)', totalLoanBalance.value, totalLoanBalance.value / exchangeRate.value], ['未實現損益', grandTotalPnL.value, grandTotalPnL.value / exchangeRate.value], ['匯率 (USD/TWD)', exchangeRate.value, '']]; XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryData), "總覽 Summary"); const sSnap = await db.collection('users').doc(uid).collection('stocks').get(); const stockData = sSnap.docs.map(d => d.data()).map(s => ({ 代號: s.symbol, 名稱: s.name, 幣別: s.currency, 股數: s.shares, 平均成本: s.avgCost, 現價: s.currentPrice, 市值: s.shares * s.currentPrice, 損益: (s.currentPrice - s.avgCost) * s.shares })); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stockData), "庫存 Stocks"); const tSnap = await db.collection('users').doc(uid).collection('transactions').orderBy('date', 'desc').get(); const txData = tSnap.docs.map(d => d.data()); const wsTrans = XLSX.utils.json_to_sheet(txData.map(t => ({ 日期: t.date, 類別: getTypeName(t.type), 代號: t.symbol, 名稱: t.name, 股數: t.shares, 總金額: t.totalAmount, 幣別: t.currency, 備註: t.memo || '' }))); XLSX.utils.book_append_sheet(wb, wsTrans, "交易紀錄 Transactions"); const hSnap = await db.collection('users').doc(uid).collection('history').orderBy('date', 'desc').get(); const histData = hSnap.docs.map(d => d.data()); const wsHist = XLSX.utils.json_to_sheet(histData.map(h => ({ 日期: h.date, 淨資產: h.totalVal, 總資產: (h.totalVal || 0) + (h.loan || 0), 負債: h.loan, 台股: h.twVal, 美股USD: h.usVal, 台幣現金: h.twCash || 0, 美金現金: h.usCash || 0 }))); XLSX.utils.book_append_sheet(wb, wsHist, "歷史淨值 History"); const rSnap = await db.collection('users').doc(uid).collection('realized_gains').orderBy('date', 'desc').get(); const realData = rSnap.docs.map(d => d.data()); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(realData), "已實現損益 Realized"); const dSnap = await db.collection('users').doc(uid).collection('dividends').orderBy('date', 'desc').get(); const divData = dSnap.docs.map(d => d.data()); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(divData), "股息 Dividends"); const lSnap = await db.collection('users').doc(uid).collection('loans').get(); const loanData = lSnap.docs.map(d => d.data()); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(loanData), "借款 Loans"); const nSnap = await db.collection('users').doc(uid).collection('notes').get(); const noteData = nSnap.docs.map(d => d.data()); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(noteData), "筆記 Notes"); const reSnap = await db.collection('users').doc(uid).collection('real_estate').get(); const reData = reSnap.docs.map(d => d.data()); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(reData), "不動產 RealEstate"); XLSX.writeFile(wb, `Portfolio_FULL_Export_${getLocalDate()}.xlsx`); };
-
-                const triggerImport = () => { fileInput.value.click(); };
-
-                const handleImport = async (event) => { const file = event.target.files[0]; if (!file) return; const reader = new FileReader(); reader.onload = async (e) => { try { const json = JSON.parse(e.target.result); if (!confirm(`警告：這將使用備份檔案中的資料更新您的資產紀錄。\n\n若 ID 相同將覆蓋舊資料，ID 不同則新增。\n\n確定要執行還原嗎？`)) { event.target.value = ''; return; } loadingTarget.value = 'import'; const uid = user.value.uid; const batchLimit = 400; const restoreCollection = async (colName, dataArr) => { if (!dataArr || !Array.isArray(dataArr)) return; const chunks = []; for (let i = 0; i < dataArr.length; i += batchLimit) { chunks.push(dataArr.slice(i, i + batchLimit)); } for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(item => { if (item.id) { const docRef = db.collection('users').doc(uid).collection(colName).doc(item.id); const { id, ...data } = item; batch.set(docRef, data, { merge: true }); } }); await batch.commit(); } }; await restoreCollection('stocks', json.stocks); await restoreCollection('transactions', json.transactions); await restoreCollection('realized_gains', json.realized); await restoreCollection('dividends', json.dividends); await restoreCollection('notes', json.notes); await restoreCollection('loans', json.loans); await restoreCollection('real_estate', json.real_estate); await restoreCollection('futures_positions', json.futures_positions); await restoreCollection('futures_transactions', json.futures_transactions); await restoreCollection('funds', json.funds); if (json.history && Array.isArray(json.history)) { const chunks = []; for (let i = 0; i < json.history.length; i += batchLimit) { chunks.push(json.history.slice(i, i + batchLimit)); } for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(h => { if (h.date) { const docRef = db.collection('users').doc(uid).collection('history').doc(h.date); batch.set(docRef, h, { merge: true }); } }); await batch.commit(); } } if (json.cash) { await db.collection('users').doc(uid).collection('portfolio').doc('cash').set(json.cash, { merge: true }); } if (json.futures_margin) { await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').set(json.futures_margin, { merge: true }); } if (json.futures_fees && typeof json.futures_fees === 'object') { await db.collection('users').doc(uid).collection('settings').doc('config').set({ futuresFees: normalizeFuturesFeeMap(json.futures_fees) }, { merge: true }); } alert('還原成功！頁面將重新整理。'); location.reload(); } catch (err) { console.error(err); toastErr('還原失敗：檔案格式錯誤或網路問題'); loadingTarget.value = null; } }; reader.readAsText(file); };
-
-                const clearAllUserData = async () => {
-                    if (!user.value) return;
-                    if (!confirm('⚠️ 嚴重警告\n\n您確定要「永久刪除」此帳號下的所有資產資料嗎？\n\n此操作將清空：\n- 所有庫存與交易紀錄\n- 歷史淨值與股息\n- 筆記與借款設定\n\n資料一旦刪除將「無法復原」！')) return;
-                    const input = prompt('請輸入 "DELETE" (全大寫) 以確認刪除操作：');
-                    if (input !== 'DELETE') return alert('驗證碼錯誤，已取消刪除。');
-                    isLoading.value = true;
-                    const uid = user.value.uid;
-                    // v5.x bug fix: 原本漏了 real_estate/futures_positions/futures_transactions/funds，
-                    // 導致「清除所有資料」跳出成功訊息後，房地產、期貨、基金其實還留著
-                    const collections = ['stocks', 'transactions', 'realized_gains', 'dividends', 'history', 'notes', 'loans', 'real_estate', 'futures_positions', 'futures_transactions', 'funds'];
-                    try {
-                        for (const colName of collections) {
-                            const snapshot = await db.collection('users').doc(uid).collection(colName).get();
-                            if (snapshot.empty) continue;
-                            const batchLimit = 400;
-                            const chunks = [];
-                            const docs = snapshot.docs;
-                            for (let i = 0; i < docs.length; i += batchLimit) { chunks.push(docs.slice(i, i + batchLimit)); }
-                            for (const chunk of chunks) { const batch = db.batch(); chunk.forEach(doc => batch.delete(doc.ref)); await batch.commit(); }
-                        }
-                        await db.collection('users').doc(uid).collection('portfolio').doc('cash').delete();
-                        await db.collection('users').doc(uid).collection('portfolio').doc('futures_margin').delete();
-                        await db.collection('users').doc(uid).collection('settings').doc('config').set({ futuresFees: firebase.firestore.FieldValue.delete() }, { merge: true });
-                        alert('所有資料已成功清除，系統將自動登出。');
-                        logout();
-                    } catch (err) { console.error(err); toastErr('刪除失敗，請稍後再試：' + err.message); } finally { isLoading.value = false; }
-                };
 
                 // --- 6. 歷史紀錄：查詢、編輯與批次補登 ---
                 const fetchRealizedGains = async () => { if (!user.value) return; sectionLoading.value = true; try { const snap = await db.collection('users').doc(user.value.uid).collection('realized_gains').where('date', '>=', realizedStartDate.value).where('date', '<=', realizedEndDate.value).orderBy('date', 'desc').get(); realizedGains.value = snap.docs.map(d => ({ id: d.id, ...d.data() })); } finally { sectionLoading.value = false; } };

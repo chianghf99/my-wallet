@@ -127,11 +127,11 @@ export const monthlyProfitRange = ref(6);
 export const futuresMargin = ref({ twd: 0, usd: 0 });
 export const futuresPositions = ref([]);
 export const showFuturesModal = ref(false);
-export const futuresForm = ref({ id: null, symbol: '', expiry: '', direction: 'long', contracts: '', entryPrice: '', currentPrice: '', multiplier: '', marginUsed: '', currency: 'TWD', note: '' });
+export const futuresForm = ref({ id: null, symbol: '', expiry: '', direction: 'long', contracts: '', entryPrice: '', currentPrice: '', multiplier: '', marginUsed: '', currency: 'TWD', note: '', fee: '', feeTouched: false });
 export const showFuturesMarginModal = ref(false);
 export const futuresMarginForm = ref({ amount: '', currency: 'TWD', type: 'deposit', syncCash: true, loanId: '', note: '' });
 export const showFuturesActionModal = ref(false);
-export const futuresActionForm = ref({ mode: 'close', pos: null, closePrice: '', fee: '', newExpiry: '', newOpenPrice: '' });
+export const futuresActionForm = ref({ mode: 'close', pos: null, lots: '', closePrice: '', fee: '', feeTouched: false, newExpiry: '', newOpenPrice: '' });
 export const futuresLoading = ref(false);
 export const futuresTransactions = ref([]);
 // v5.23.0: 期貨歷史明細的時間篩選。累積久了一次列出全部會很長，預設只看近一個月。

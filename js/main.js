@@ -1,6 +1,6 @@
 import { db, auth, rtdb } from './firebase-config.js';
 import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, formatNumber, formatCurrency, getPnlClass, getRoi, formatChange, getTypeName, getAmountSign, getFuturesDisplayName } from './utils/format.js';
-import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
+import { TAIFEX_PRODUCTS, TAIFEX_MIS_URL, taifexRequestBody, contractMonthOf, pickContract, pickFreshest, pickFromOpenData, OPEN_DATA_CONTRACT, cnyesUrl, cnyesEntry, parseCnyesQuote, TAIFEX_MARGINS, FUTURES_FEE_DEFAULTS, calcFuturesLegCost, calcFuturesRolloverCost, futuresDefaultsFor, nextSettlementDate, settlementAfter, settlementStatusOf, splitPosition, mergePositions, mergeAllPositions, undoOpenPlan, undoOpenEffect, vwapOfOpens, repointTx } from './utils/futures.js';
 import { computePortfolio, calcStats, calcStockExposure, calcDailyChange, getUsMarketSession, hasValidExtendedPrice, calcExtendedChange, parseYahooChartMeta, calcFuturesRiskMetrics, calcTwr, parseYahooHistory, calcBenchmarkSimulation, calcFundsValueTwd, calcFundsCostTwd, calcFuturesMarginCash, calcFuturesMarginUsed, calcFuturesExposure, buildExposureTrend } from './utils/valuation.js';
 import { buildSubscriptionPayload, resolveLiveStockUpdate, resolveLiveFuturesUpdate, classifyBridgeHealth } from './utils/live-quotes.js';
 import { stockChangelog } from './changelog.js';
@@ -723,6 +723,15 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 const futuresRealizedSummary = computed(() => {
                     let gross = 0, fee = 0, count = 0, hasUsd = false;
                     for (const tx of futuresHistoryFiltered.value) {
+                        if (tx.type === 'open') {
+                            const openFee = Number(tx.fee) || 0;
+                            if (openFee > 0) {
+                                const rate = tx.currency === 'USD' ? exchangeRate.value : 1;
+                                if (tx.currency === 'USD') hasUsd = true;
+                                fee += openFee * rate;
+                            }
+                            continue;
+                        }
                         if (tx.type !== 'close' && tx.type !== 'rollover') continue;
                         const rate = tx.currency === 'USD' ? exchangeRate.value : 1;
                         if (tx.currency === 'USD') hasUsd = true;
@@ -1448,7 +1457,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             multiplier: '',
                             marginUsed: '',
                             currency: 'TWD',
-                            note: ''
+                            note: '',
+                            fee: '',
+                            feeTouched: false
                         };
                     }
                     clearFormErrors(); showFuturesModal.value = true;
@@ -1485,6 +1496,39 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                 /** 表單目前選到的商品的保證金資訊（供介面顯示來源與日期） */
                 const futuresMarginInfo = computed(() => futuresDefaultsFor(futuresForm.value.symbol));
                 const futuresMarginAsOf = TAIFEX_MARGINS.asOf;
+                const futuresFeeAsOf = FUTURES_FEE_DEFAULTS.asOf;
+
+                /** 新增部位（建倉單邊）的預設手續費與期交稅試算；編輯既有部位或美元商品回傳 null */
+                const futuresOpenFeeEstimate = computed(() => {
+                    const f = futuresForm.value;
+                    if (!f || f.id) return null;
+                    if (f.currency && f.currency !== 'TWD') return null;
+                    return calcFuturesLegCost({
+                        symbol: f.symbol,
+                        price: f.entryPrice,
+                        lots: f.contracts,
+                        multiplier: f.multiplier
+                    });
+                });
+                const syncFuturesOpenFee = () => {
+                    const f = futuresForm.value;
+                    if (!f || f.id || f.feeTouched) return;
+                    const est = futuresOpenFeeEstimate.value;
+                    f.fee = est ? est.total : '';
+                };
+                const resetFuturesOpenFee = () => {
+                    const f = futuresForm.value;
+                    if (!f || f.id) return;
+                    f.feeTouched = false;
+                    syncFuturesOpenFee();
+                };
+                const clearFuturesOpenFee = () => {
+                    const f = futuresForm.value;
+                    if (!f || f.id) return;
+                    f.fee = 0;
+                    f.feeTouched = true;
+                };
+                watch(futuresOpenFeeEstimate, () => syncFuturesOpenFee());
 
                 /**
                  * 既有部位裡，佔用保證金明顯低於現行原始保證金的那些。
@@ -1712,8 +1756,13 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         ['entryPrice', f.entryPrice > 0, '請輸入大於 0 的建倉價格'],
                         ['currentPrice', f.currentPrice > 0, '請輸入大於 0 的目前價格'],
                         ['multiplier', f.multiplier > 0, '請輸入大於 0 的合約乘數'],
-                        ['marginUsed', f.marginUsed >= 0 && f.marginUsed !== '' && f.marginUsed !== null, '請輸入正確的佔用保證金']
+                        ['marginUsed', f.marginUsed >= 0 && f.marginUsed !== '' && f.marginUsed !== null, '請輸入正確的佔用保證金'],
+                        ['fee', !!f.id || f.fee === '' || f.fee === null || (Number(f.fee) >= 0 && !isNaN(Number(f.fee))), '手續費必須是 0 或正數']
                     ])) return;
+
+                    const openFee = f.id ? 0 : Math.max(0, Number(f.fee) || 0);
+                    const marginKey = f.currency === 'USD' ? 'usd' : 'twd';
+                    const inc = firebase.firestore.FieldValue.increment;
 
                     const data = {
                         symbol: f.symbol.toUpperCase(),
@@ -1731,6 +1780,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
 
                     const col = db.collection('users').doc(user.value.uid).collection('futures_positions');
                     const txCol = db.collection('users').doc(user.value.uid).collection('futures_transactions');
+                    const marginRef = db.collection('users').doc(user.value.uid).collection('portfolio').doc('futures_margin');
                     if (f.id) {
                         await col.doc(f.id).update(data);
                     } else {
@@ -1740,7 +1790,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const target = findMergeTarget(data);
                         const merged = target ? mergePositions(target, data) : null;
                         if (merged) {
-                            await txCol.add({
+                            const batch = db.batch();
+                            const txRef = txCol.doc();
+                            batch.set(txRef, {
                                 type: 'open',
                                 symbol: data.symbol,
                                 expiry: data.expiry,
@@ -1749,6 +1801,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 price: data.entryPrice,
                                 multiplier: data.multiplier,
                                 marginUsed: data.marginUsed,
+                                fee: openFee,
                                 currency: data.currency,
                                 date: getLocalDate(),
                                 note: data.note || '期貨加碼',
@@ -1763,7 +1816,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 },
                                 timestamp: firebase.firestore.FieldValue.serverTimestamp()
                             });
-                            await col.doc(target.id).set({
+                            batch.set(col.doc(target.id), {
                                 contracts: merged.contracts,
                                 entryPrice: merged.entryPrice,
                                 marginUsed: merged.marginUsed,
@@ -1771,14 +1824,23 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 currentPrice: data.currentPrice || target.currentPrice,
                                 updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                             }, { merge: true });
+                            if (openFee > 0) {
+                                batch.set(marginRef, { [marginKey]: inc(-openFee) }, { merge: true });
+                            }
+                            await batch.commit();
                             showFuturesModal.value = false;
                             clearFormErrors();
                             setTimeout(saveDailySnapshot, 500);
-                            toastOk(`已併入現有部位：${target.contracts} + ${data.contracts} = ${merged.contracts} 口，均價 ${formatNumber(merged.entryPrice)}`);
+                            toastOk(
+                                `已併入現有部位：${target.contracts} + ${data.contracts} = ${merged.contracts} 口，均價 ${formatNumber(merged.entryPrice)}` +
+                                (openFee > 0 ? `；已扣建倉費用 ${formatCurrency(openFee, data.currency)}` : '')
+                            );
                             return;
                         }
+                        const batch = db.batch();
                         const newPosRef = col.doc();
-                        await txCol.add({
+                        const txRef = txCol.doc();
+                        batch.set(txRef, {
                             type: 'open',
                             symbol: data.symbol,
                             expiry: data.expiry,
@@ -1787,13 +1849,21 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             price: data.entryPrice,
                             multiplier: data.multiplier,
                             marginUsed: data.marginUsed,
+                            fee: openFee,
                             currency: data.currency,
                             date: getLocalDate(),
                             note: data.note || '期貨建倉',
                             positionId: newPosRef.id,
                             timestamp: firebase.firestore.FieldValue.serverTimestamp()
                         });
-                        await newPosRef.set(data);
+                        batch.set(newPosRef, data);
+                        if (openFee > 0) {
+                            batch.set(marginRef, { [marginKey]: inc(-openFee) }, { merge: true });
+                        }
+                        await batch.commit();
+                        if (openFee > 0) {
+                            toastOk(`建倉成功，已自保證金扣除費用 ${formatCurrency(openFee, data.currency)}`);
+                        }
                     }
                     showFuturesModal.value = false;
                     setTimeout(saveDailySnapshot, 500);
@@ -1805,9 +1875,48 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     setTimeout(saveDailySnapshot, 500);
                 };
 
+                /** 平倉（單邊）／展期（兩腿）預設手續費與期交稅試算；美元商品回傳 null */
+                const futuresActionFeeEstimate = computed(() => {
+                    const f = futuresActionForm.value;
+                    const pos = f && f.pos;
+                    if (!pos) return null;
+                    if (pos.currency && pos.currency !== 'TWD') return null;
+                    const lots = Number(f.lots);
+                    if (!(lots > 0)) return null;
+                    if (f.mode === 'rollover') {
+                        return calcFuturesRolloverCost({
+                            symbol: pos.symbol,
+                            closePrice: f.closePrice,
+                            openPrice: f.newOpenPrice,
+                            lots,
+                            multiplier: pos.multiplier
+                        });
+                    }
+                    return calcFuturesLegCost({
+                        symbol: pos.symbol,
+                        price: f.closePrice,
+                        lots,
+                        multiplier: pos.multiplier
+                    });
+                });
+                const syncFuturesActionFee = () => {
+                    const f = futuresActionForm.value;
+                    if (!f || !f.pos || f.feeTouched) return;
+                    const est = futuresActionFeeEstimate.value;
+                    f.fee = est ? est.total : '';
+                };
+                const resetFuturesActionFee = () => {
+                    const f = futuresActionForm.value;
+                    if (!f || !f.pos) return;
+                    f.feeTouched = false;
+                    syncFuturesActionFee();
+                };
+                watch(futuresActionFeeEstimate, () => syncFuturesActionFee());
+
                 const closeFuturesPosition = (pos) => {
                     // lots 預設為全部口數 —— 不填就是整筆平倉，與 v5.30.0 以前的行為一致
-                    futuresActionForm.value = { mode: 'close', pos, lots: pos.contracts, closePrice: pos.currentPrice || '', fee: '', newExpiry: '', newOpenPrice: '' };
+                    futuresActionForm.value = { mode: 'close', pos, lots: pos.contracts, closePrice: pos.currentPrice || '', fee: '', feeTouched: false, newExpiry: '', newOpenPrice: '' };
+                    syncFuturesActionFee();
                     clearFormErrors(); showFuturesActionModal.value = true;
                 };
 
@@ -1901,7 +2010,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     futuresActionForm.value = {
                         mode: 'rollover', pos,
                         lots: pos.contracts,            // 預設整筆轉倉
-                        closePrice: pos.currentPrice || '', fee: '',
+                        closePrice: pos.currentPrice || '', fee: '', feeTouched: false,
                         // 轉倉幾乎都是轉到「下一個月契約」，所以直接帶入該月的第三個星期三。
                         // 這同時讓轉完的部位倒數天數立刻拉開（21 天以上），
                         // 列表上就能一眼分辨哪幾口已經轉過，不必自己記。
@@ -1909,6 +2018,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         newOpenPrice: '', spreadInput: '',
                         closePriceFromQuote: !!pos.currentPrice   // 還沒被人改過 → 提醒使用者確認
                     };
+                    syncFuturesActionFee();
                     clearFormErrors(); showFuturesActionModal.value = true;
                 };
 
@@ -2090,6 +2200,18 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     try {
                         const batch = db.batch();
                         const txRef = db.collection('users').doc(uid).collection('futures_transactions').doc(tx.id);
+                        if (tx.type === 'open') {
+                            batch.update(txRef, { fee: newFee });
+                            batch.set(
+                                db.collection('users').doc(uid).collection('portfolio').doc('futures_margin'),
+                                { [key]: inc(-delta) }, { merge: true }
+                            );
+                            await batch.commit();
+                            cancelEditFuturesFee();
+                            setTimeout(saveDailySnapshot, 500);
+                            toastOk('建倉費用已更新，保證金餘額已同步調整');
+                            return;
+                        }
                         // close 用 netPnl 欄位、rollover 用 marginAdjustment，兩者都是「扣掉費用後」的數字
                         batch.update(txRef, tx.type === 'close'
                             ? { fee: newFee, netPnl: newNet }
@@ -2170,6 +2292,36 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     const f = futuresTxEditForm.value;
                     const near = Number(f.closePrice), far = Number(f.openPrice);
                     if (near > 0 && far > 0) f.spreadInput = Number((far - near).toFixed(4));
+                };
+
+                /** 修正視窗的預設手續費 + 稅試算（僅提供一鍵套用，不自動覆寫歷史已存費用） */
+                const futuresTxEditFeeEstimate = computed(() => {
+                    const f = futuresTxEditForm.value;
+                    if (!f || !f.symbol) return null;
+                    if (f.currency && f.currency !== 'TWD') return null;
+                    if (f.type === 'rollover') {
+                        return calcFuturesRolloverCost({
+                            symbol: f.symbol,
+                            closePrice: f.closePrice,
+                            openPrice: f.openPrice,
+                            lots: f.contracts,
+                            multiplier: f.multiplier
+                        });
+                    }
+                    if (f.type === 'close') {
+                        return calcFuturesLegCost({
+                            symbol: f.symbol,
+                            price: f.closePrice,
+                            lots: f.contracts,
+                            multiplier: f.multiplier
+                        });
+                    }
+                    return null;
+                });
+                const applyTxEditDefaultFee = () => {
+                    const est = futuresTxEditFeeEstimate.value;
+                    if (!est) return;
+                    futuresTxEditForm.value.fee = est.total;
                 };
 
                 /** 依目前輸入算出的新淨損益（畫面即時預覽用） */
@@ -2321,6 +2473,12 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             }
                         }
                         else if (tx.type === 'open') {
+                            const openFee = Number(tx.fee) || 0;
+                            if (openFee > 0) {
+                                const marginRefOpen = db.collection('users').doc(uid).collection('portfolio').doc('futures_margin');
+                                batch.set(marginRefOpen, { [key]: inc(openFee) }, { merge: true });
+                                restoreNotes.push(`已沖回建倉費用 ${formatCurrency(openFee, tx.currency)}`);
+                            }
                             if (tx.positionId) {
                                 const posRef = db.collection('users').doc(uid).collection('futures_positions').doc(tx.positionId);
                                 // v5.32.0: 這筆建倉若是併入既有部位的加碼，整個刪掉會連同
@@ -4663,7 +4821,10 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     openFuturesModal, saveFuturesPosition, deleteFuturesPosition, closeFuturesPosition, rollFuturesPosition, applyRollSpread, onRollClosePriceInput, showFuturesActionModal, futuresActionForm, submitFuturesAction, openFuturesMarginModal, adjustFuturesMargin, autoFetchTaiexIndexPrice, fetchFuturesPricesDirect, onFuturesSymbolChange, onFuturesContractsChange, deleteFuturesTransaction, futuresHistoryTab, getFuturesDisplayName, futuresTotalMarginCashTwd,
                     futuresHistoryRange, futuresHistoryStart, futuresHistoryEnd, futuresHistoryBounds, futuresHistoryFiltered, futuresCloseRecords, futuresRolloverRecords, futuresRealizedSummary,
                     editingFuturesFeeId, editingFuturesFeeValue, startEditFuturesFee, cancelEditFuturesFee, saveFuturesFee,
-                    futuresMarginInfo, futuresMarginAsOf, futuresStaleMarginPositions,
+                    futuresMarginInfo, futuresMarginAsOf, futuresFeeAsOf, futuresStaleMarginPositions,
+                    futuresOpenFeeEstimate, resetFuturesOpenFee, clearFuturesOpenFee,
+                    futuresActionFeeEstimate, resetFuturesActionFee,
+                    futuresTxEditFeeEstimate, applyTxEditDefaultFee,
                     settlementOf, futuresRollPending, futuresRollSummary, nextSettlementHint,
                     futuresActionPreview, futuresMergePreview,
                     futuresDuplicateGroups, mergeFuturesGroup, futuresGroupKey,

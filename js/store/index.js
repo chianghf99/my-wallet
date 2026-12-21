@@ -163,6 +163,7 @@ export const overviewTab = ref('trend');
 export const futuresViewTab = ref('positions');
 export const showRefreshMenu = ref(false);
 export const showQuickAddMenu = ref(false);
+export const showAssetCardDetails = ref(false);
 
 // --- 基金相關狀態 ---
 export const mutualFundList = ref([]);

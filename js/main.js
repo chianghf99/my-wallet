@@ -14,7 +14,7 @@ import {
     latestSnapshotDate,
     exposureTrendRange, exposureTrendStats, exposureTrendLoading,
     showFuturesTxEditModal, futuresTxEditForm,
-    investmentsTab, performanceTab, overviewTab, futuresViewTab, showRefreshMenu, showQuickAddMenu,
+    investmentsTab, performanceTab, overviewTab, futuresViewTab, showRefreshMenu, showQuickAddMenu, showAssetCardDetails,
     mutualFundList, showMutualFundModal, mutualFundForm
 } from './store/index.js';
 const { createApp, ref, computed, onMounted, watch } = Vue;
@@ -4908,7 +4908,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     futuresDuplicateGroups, mergeFuturesGroup, futuresGroupKey,
                     showFuturesTxEditModal, futuresTxEditForm, openFuturesTxEdit, applyTxEditSpread, onTxEditClosePriceInput, futuresTxEditPreview, saveFuturesTxEdit,
                     investmentsTab, performanceTab, overviewTab, futuresViewTab,
-                    showRefreshMenu, showQuickAddMenu, closeToolbarMenus,
+                    showRefreshMenu, showQuickAddMenu, showAssetCardDetails, closeToolbarMenus,
                     mutualFundList, showMutualFundModal, mutualFundForm, mutualFundTotalCost, mutualFundTotalValue, mutualFundTotalPnL, openMutualFundModal, saveMutualFund, deleteMutualFund,
                     liveQuotesEnabled, liveBridgeStatus, liveStatusTooltip, liveQuoteFlash, toggleLiveQuotes
                 };

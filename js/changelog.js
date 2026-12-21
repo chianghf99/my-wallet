@@ -13,6 +13,13 @@
 // 都是手寫的靜態內容，不含任何使用者輸入或雲端資料。
 export const stockChangelog = [
     {
+        version: "v6.8.0", date: "2026-12-22",
+        items: [
+            "<strong>Phase 2 模組化完工（<code>js/composables/</code>）</strong>：繼 <code>useBackup.js</code> 後再拆出 5 顆原生 ES Module composable——<code>useLiveQuotes.js</code>、<code>usePriceFetcher.js</code>、<code>useFunds.js</code>、<code>useFutures.js</code>、<code>useCharts.js</code>，<code>js/main.js</code> 由近 5,000 行大幅瘦身至核心骨架與跨模組串接層。",
+            "<strong>零循環依賴與完整相容</strong>：<code>CF_PROXY</code> 與 <code>fetchWithRetry</code> 提升為 <code>usePriceFetcher.js</code> 具名匯出供基金與圖表共用；即時報價基底價 Map 改由方法封裝存取，所有畫面功能與 <code>return {}</code> 匯出鍵 100% 保留不變。"
+        ]
+    },
+    {
         version: "v6.7.0", date: "2026-12-22",
         items: [
             "<strong>Phase 2 模組化重構（<code>useBackup.js</code>）</strong>：將備份／還原／Google Drive 同步／Excel 匯出與資料清除邏輯自 <code>js/main.js</code> 抽離為 <code>js/utils/backup.js</code>（純函式）與 <code>js/composables/useBackup.js</code>，並以單一 <code>BACKUP_COLLECTIONS</code> 清單統一管理 11 個集合，消除重複程式碼。",

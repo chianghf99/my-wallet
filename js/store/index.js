@@ -176,4 +176,4 @@ export const fundSearchResults = ref([]);
 export const fundSearching = ref(false);
 export const fundSearchError = ref('');
 export const showFundDcaModal = ref(false);
-export const fundDcaForm = ref({ id: null, name: '', currency: 'TWD', currentCost: 0, currentUnits: 0, nav: '', addedCost: '', addedUnits: '', date: '' });
+export const fundDcaForm = ref({ id: null, cnyesId: '', name: '', currency: 'TWD', currentCost: 0, currentUnits: 0, nav: '', addedCost: '', addedUnits: '', date: '', syncCash: true });

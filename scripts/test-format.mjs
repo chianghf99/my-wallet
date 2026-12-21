@@ -8,7 +8,7 @@
 //
 // 執行：node scripts/test-format.mjs
 
-import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot } from '../js/utils/format.js';
+import { getLocalDate, getMonthEndDates, isFlowAfterStartSnapshot, getTypeName, getAmountSign } from '../js/utils/format.js';
 
 let failures = 0;
 const expect = (name, got, want) => {
@@ -54,6 +54,12 @@ expect('起始日當天、發生在快照之前（快照已含這筆錢）→ �
     isFlowAfterStartSnapshot('2026-11-01', '2026-11-01', 500, 1000), false);
 expect('起始日當天、缺少時戳時保守不扣',
     isFlowAfterStartSnapshot('2026-11-01', '2026-11-01', null, 1000), false);
+
+// --- getTypeName / getAmountSign (fund_buy) ---
+expect('getTypeName fund_buy 為基金申購',
+    getTypeName('fund_buy'), '基金申購');
+expect('getAmountSign fund_buy 為負號',
+    getAmountSign({ type: 'fund_buy' }), '-');
 
 console.log(failures === 0 ? '\n✅ 全部通過' : `\n❌ 有 ${failures} 項失敗`);
 if (failures > 0 && typeof process !== 'undefined' && process.exit) process.exit(1);

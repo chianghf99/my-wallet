@@ -59,6 +59,7 @@ export const formatChange = (diff, prev) => {
 
 export const getTypeName = (type) => { 
     if (type === 'buy') return '買入'; 
+    if (type === 'fund_buy') return '基金申購';
     if (type === 'sell') return '賣出'; 
     if (type === 'dividend') return '領息'; 
     if (type === 'deposit') return '入金'; 
@@ -69,7 +70,7 @@ export const getTypeName = (type) => {
 };
 
 export const getAmountSign = (tx) => { 
-    if (tx.type === 'buy' || tx.type === 'withdraw' || tx.type === 'repay') return '-'; 
+    if (tx.type === 'buy' || tx.type === 'fund_buy' || tx.type === 'withdraw' || tx.type === 'repay') return '-'; 
     return '+'; 
 };
 

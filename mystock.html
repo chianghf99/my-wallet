@@ -49,7 +49,7 @@
            - fonts.googleapis.com/css2：回應內容依瀏覽器 User-Agent 而異
            - apis.google.com/js/api.js、accounts.google.com/gsi/client：
              Google 的載入器，內容持續更新且官方不提供固定雜湊 -->
-    <title>我的投資組合 | Portfolio v6.6.0</title>
+    <title>我的投資組合 | Portfolio v6.6.1</title>
     <!-- v5.12.0: PWA。三個入口各有獨立的 manifest 與圖示，
          加到主畫面後會是三個可分辨的 App，而不是同一顆圖示。 -->
     <link rel="manifest" href="./manifest-stock.webmanifest">
@@ -1885,7 +1885,7 @@
                                         class="hover:bg-gray-50 dark:hover:bg-gray-800">
                                         <td class="px-4 py-3 whitespace-nowrap text-gray-500 dark:text-gray-400">{{ tx.date }}</td>
                                         <td class="px-4 py-3"><span class="tag"
-                                                :class="{'tag-buy': tx.type==='buy', 'tag-sell': tx.type==='sell', 'tag-div': tx.type==='dividend', 'tag-fund': tx.type==='deposit'||tx.type==='withdraw', 'tag-loan': tx.type==='borrow'||tx.type==='repay'}">{{
+                                                :class="{'tag-buy': tx.type==='buy'||tx.type==='fund_buy', 'tag-sell': tx.type==='sell', 'tag-div': tx.type==='dividend', 'tag-fund': tx.type==='deposit'||tx.type==='withdraw', 'tag-loan': tx.type==='borrow'||tx.type==='repay'}">{{
                                                 getTypeName(tx.type) }}</span></td>
                                         <td class="px-4 py-3 font-bold">
                                             <div>{{ tx.name || tx.symbol }}</div>
@@ -1918,7 +1918,7 @@
                                         <div class="flex items-center gap-2 mb-1">
                                             <span class="font-bold dark:text-gray-200">{{ tx.name || tx.symbol }}</span>
                                             <span class="tag"
-                                                :class="{'tag-buy': tx.type==='buy', 'tag-sell': tx.type==='sell', 'tag-div': tx.type==='dividend', 'tag-fund': tx.type==='deposit'||tx.type==='withdraw', 'tag-loan': tx.type==='borrow'||tx.type==='repay'}">{{
+                                                :class="{'tag-buy': tx.type==='buy'||tx.type==='fund_buy', 'tag-sell': tx.type==='sell', 'tag-div': tx.type==='dividend', 'tag-fund': tx.type==='deposit'||tx.type==='withdraw', 'tag-loan': tx.type==='borrow'||tx.type==='repay'}">{{
                                                 getTypeName(tx.type) }}</span>
                                         </div>
                                         <div class="text-xs text-gray-400">{{ tx.date }}</div>
@@ -1929,6 +1929,8 @@
                                             formatCurrency(tx.totalAmount, tx.currency) }}</div>
                                         <div class="text-xs text-gray-400" v-if="tx.type==='buy'||tx.type==='sell'">{{
                                             formatNumber(tx.shares) }}股 @ {{ formatNumber(tx.price) }}</div>
+                                        <div class="text-xs text-gray-400" v-else-if="tx.type==='fund_buy'">{{
+                                            formatNumber(tx.shares) }}單位 @ {{ formatNumber(tx.price) }}</div>
                                         <div class="flex gap-2 mt-1"><button @click="openEditTxModal(tx)"
                                                 class="text-gray-300 hover:text-blue-500 text-xs" title="編輯"><i
                                                     class="fa-solid fa-pen"></i></button><button
@@ -3441,6 +3443,13 @@
                                 <input v-model="fundDcaForm.date" type="date"
                                     class="w-full border rounded-lg px-3 py-2 text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white">
                             </div>
+                            <label class="flex items-start gap-2.5 p-2.5 rounded-lg bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 cursor-pointer">
+                                <input type="checkbox" v-model="fundDcaForm.syncCash" class="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500">
+                                <span class="text-xs leading-relaxed">
+                                    <span class="font-bold text-gray-700 dark:text-gray-200 block">同步自帳本活存扣除（{{ fundDcaForm.currency }}）</span>
+                                    <span class="text-gray-500 dark:text-gray-400">勾選會扣除帳本同幣別活存（淨資產視為內部搬錢）；未勾選代表使用外部帳戶扣款（淨資產計為外部流入）。兩者皆會寫入交易紀錄供對帳與刪除還原。</span>
+                                </span>
+                            </label>
                             <div v-if="fundDcaPreview" class="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/60 rounded-lg p-3 text-xs space-y-1 font-mono text-emerald-800 dark:text-emerald-200">
                                 <div class="flex justify-between"><span>加碼後成本</span><strong>{{ formatCurrency(fundDcaPreview.costBasis, fundDcaForm.currency) }}</strong></div>
                                 <div class="flex justify-between"><span>加碼後單位數</span><strong>{{ formatNumber(fundDcaPreview.units) }} (+{{ formatNumber(fundDcaPreview.addedUnits) }})</strong></div>

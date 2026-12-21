@@ -927,7 +927,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     let data = transactionHistory.value;
                     if (transFilterType.value !== 'all') {
                         data = data.filter(tx => {
-                            if (transFilterType.value === 'trade') return tx.type === 'buy' || tx.type === 'sell';
+                            if (transFilterType.value === 'trade') return tx.type === 'buy' || tx.type === 'sell' || tx.type === 'fund_buy';
                             if (transFilterType.value === 'dividend') return tx.type === 'dividend';
                             if (transFilterType.value === 'fund') return tx.type === 'deposit' || tx.type === 'withdraw';
                             if (transFilterType.value === 'loan') return tx.type === 'borrow' || tx.type === 'repay';
@@ -1449,6 +1449,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     if (!fund) return;
                     fundDcaForm.value = {
                         id: fund.id,
+                        cnyesId: fund.cnyesId || '',
                         name: fund.name || '',
                         currency: fund.currency || 'TWD',
                         currentCost: Number(fund.costBasis) || 0,
@@ -1456,7 +1457,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         nav: fund.nav || '',
                         addedCost: '',
                         addedUnits: '',
-                        date: getLocalDate()
+                        date: getLocalDate(),
+                        syncCash: true
                     };
                     clearFormErrors();
                     showFundDcaModal.value = true;
@@ -1486,6 +1488,8 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         toastErr('請填入本次投入金額，並填寫新增單位數（或提供淨值供自動推算）');
                         return;
                     }
+                    const uid = user.value.uid;
+                    const userRef = db.collection('users').doc(uid);
                     const patch = {
                         costBasis: res.costBasis,
                         units: res.units,
@@ -1494,10 +1498,39 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                     };
                     if (Number(f.nav) > 0) patch.nav = Number(f.nav);
                     if (f.date) patch.purchaseDate = f.date;
-                    await db.collection('users').doc(user.value.uid).collection('funds').doc(f.id).update(patch);
+
+                    const batch = db.batch();
+                    batch.update(userRef.collection('funds').doc(f.id), patch);
+                    if (f.syncCash && res.addedCost > 0) {
+                        const cashKey = f.currency === 'USD' ? 'usd' : 'twd';
+                        batch.set(
+                            userRef.collection('portfolio').doc('cash'),
+                            { [cashKey]: firebase.firestore.FieldValue.increment(-res.addedCost) },
+                            { merge: true }
+                        );
+                    }
+                    const unitPrice = Number(f.nav) > 0
+                        ? Number(f.nav)
+                        : (res.addedUnits > 0 ? Number((res.addedCost / res.addedUnits).toFixed(4)) : 0);
+                    batch.set(userRef.collection('transactions').doc(), {
+                        type: 'fund_buy',
+                        symbol: f.cnyesId || 'FUND',
+                        name: f.name,
+                        shares: res.addedUnits,
+                        price: unitPrice,
+                        totalAmount: res.addedCost,
+                        currency: f.currency || 'TWD',
+                        date: f.date || getLocalDate(),
+                        memo: f.syncCash ? '基金定期定額／加碼（扣活存）' : '基金定期定額／加碼（外部帳戶）',
+                        fundDocId: f.id,
+                        cashSynced: !!f.syncCash,
+                        timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+
+                    await batch.commit();
                     showFundDcaModal.value = false;
                     setTimeout(saveDailySnapshot, 500);
-                    toastOk(`已加碼 +${res.addedUnits} 單位，累計 ${res.units} 單位`);
+                    toastOk(`已加碼 +${res.addedUnits} 單位，累計 ${res.units} 單位${f.syncCash ? '（已同步扣活存並寫入交易紀錄）' : '（外部帳戶，已寫入交易紀錄）'}`);
                 };
                 const deleteMutualFund = async (id) => {
                     if (!confirm('確定刪除此基金？')) return;
@@ -3590,6 +3623,29 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                             }
                             if (hasSnapshot) await restoreStockState(tx);
                             else alert('系統提示：已將您的賣出金額從現金中扣除。但這是舊版紀錄，系統無法追蹤原本的股數與成本，請手動至「已實現損益」與「庫存」調整對應數字，以確保資料正確。');
+                        } else if (tx.type === 'fund_buy') {
+                            if (tx.cashSynced === true && amount > 0) {
+                                await updateCash(tx.currency || 'TWD', amount, 0);
+                            }
+                            if (tx.fundDocId) {
+                                const fundRef = db.collection('users').doc(uid).collection('funds').doc(tx.fundDocId);
+                                const fundSnap = await fundRef.get();
+                                if (fundSnap.exists) {
+                                    const fd = fundSnap.data() || {};
+                                    const newCost = Math.max(0, Number(((Number(fd.costBasis) || 0) - amount).toFixed(2)));
+                                    const newUnits = Math.max(0, Number(((Number(fd.units) || 0) - (Number(tx.shares) || 0)).toFixed(4)));
+                                    const fundNav = Number(fd.nav) || 0;
+                                    const newVal = (fundNav > 0 && newUnits > 0)
+                                        ? calcFundMarketValue(newUnits, fundNav, fd.currency || tx.currency || 'TWD')
+                                        : Math.max(0, Number(((Number(fd.currentValue) || 0) - amount).toFixed(2)));
+                                    await fundRef.update({
+                                        costBasis: newCost,
+                                        units: newUnits,
+                                        currentValue: newVal,
+                                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                                    });
+                                }
+                            }
                         }
                     }
 
@@ -3690,9 +3746,36 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         const list = [];
                         for (const doc of snap.docs) {
                             const t = doc.data();
+                            const txTsMs = t.timestamp && typeof t.timestamp.toMillis === 'function' ? t.timestamp.toMillis() : null;
+                            if (t.type === 'fund_buy') {
+                                if (!isFlowAfterStartSnapshot(t.date, fromDate, txTsMs, startSnapTsMs)) continue;
+                                const amt = Math.abs(t.totalAmount || 0);
+                                const currency = t.currency === 'USD' ? 'USD' : 'TWD';
+                                if (t.cashSynced === true) {
+                                    // 扣帳本活存買基金：對總淨資產是內部搬錢；對不含基金的台/美股視角則是現金流出
+                                    list.push({
+                                        date: t.date,
+                                        currency,
+                                        amount: -amt,
+                                        isFuturesTransfer: false,
+                                        isFundTransfer: true,
+                                        isExternalFundInflow: false
+                                    });
+                                } else {
+                                    // 外部帳戶買基金：對總淨資產是外部資金流入；對不含基金的視角則忽略
+                                    list.push({
+                                        date: t.date,
+                                        currency,
+                                        amount: amt,
+                                        isFuturesTransfer: false,
+                                        isFundTransfer: false,
+                                        isExternalFundInflow: true
+                                    });
+                                }
+                                continue;
+                            }
                             if (t.symbol !== 'CASH') continue;
                             if (t.type !== 'deposit' && t.type !== 'withdraw') continue;
-                            const txTsMs = t.timestamp && typeof t.timestamp.toMillis === 'function' ? t.timestamp.toMillis() : null;
                             if (!isFlowAfterStartSnapshot(t.date, fromDate, txTsMs, startSnapTsMs)) continue;
                             const isFuturesTransfer = Boolean(t.linkedFuturesTxId) || `${t.name || ''}${t.memo || ''}`.includes('期貨保證金');
                             const amt = Math.abs(t.totalAmount || 0);
@@ -3701,7 +3784,9 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                                 date: t.date,
                                 currency: t.currency === 'USD' ? 'USD' : 'TWD',
                                 amount: signed,
-                                isFuturesTransfer
+                                isFuturesTransfer,
+                                isFundTransfer: false,
+                                isExternalFundInflow: false
                             });
                         }
                         return list;
@@ -3971,17 +4056,17 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
                         benchmarkLoading.value = false;
                         if (!hist0050 && !histVoo) benchmarkError.value = '暫時無法取得 0050 / VOO 歷史報價';
 
-                        // 總淨資產的外部淨流入（排除期貨保證金內部搬錢）
+                        // 總淨資產的外部淨流入（排除期貨保證金與扣活存買基金等內部搬錢）
                         const netFlow = flows
-                            .filter(f => !f.isFuturesTransfer)
+                            .filter(f => !f.isFuturesTransfer && !f.isFundTransfer)
                             .reduce((acc, f) => acc + f.amount * (f.currency === 'USD' ? exchangeRate.value : 1), 0);
                         const amount = endVal - startVal - netFlow;
                         const base = Math.abs(startVal) + Math.max(0, netFlow);
                         const pct = base !== 0 ? (amount / base) * 100 : 0;
 
-                        const twWithFuturesFlows = flows.filter(f => f.currency === 'TWD' && !f.isFuturesTransfer);
-                        const twOnlyFlows = flows.filter(f => f.currency === 'TWD');
-                        const usOnlyFlows = flows.filter(f => f.currency === 'USD');
+                        const twWithFuturesFlows = flows.filter(f => f.currency === 'TWD' && !f.isFuturesTransfer && !f.isExternalFundInflow);
+                        const twOnlyFlows = flows.filter(f => f.currency === 'TWD' && !f.isExternalFundInflow);
+                        const usOnlyFlows = flows.filter(f => f.currency === 'USD' && !f.isExternalFundInflow);
 
                         // v5.39.0: 排除房地產，分三個投資帳戶計算 TWR 時間加權報酬率
                         const twWithFutures = calcTwr(twWithFuturesSeries, twWithFuturesFlows);
@@ -5048,7 +5133,7 @@ const { createApp, ref, computed, onMounted, watch } = Vue;
 
                 // calculateStats 已移至 js/utils/valuation.js 的 calcStats（與排程快照共用）
                 // Formatting functions imported from utils
-                const getAmountClass = (tx) => { if (tx.type === 'buy' || tx.type === 'withdraw' || tx.type === 'repay' || tx.type === 'borrow') return ''; if (tx.type === 'sell' || tx.type === 'dividend' || tx.type === 'deposit') return isDarkMode.value ? 'text-yellow-400' : 'text-yellow-600'; return ''; };
+                const getAmountClass = (tx) => { if (tx.type === 'buy' || tx.type === 'fund_buy' || tx.type === 'withdraw' || tx.type === 'repay' || tx.type === 'borrow') return ''; if (tx.type === 'sell' || tx.type === 'dividend' || tx.type === 'deposit') return isDarkMode.value ? 'text-yellow-400' : 'text-yellow-600'; return ''; };
                 // getAmountSign imported from utils
 
 

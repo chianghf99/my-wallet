@@ -1,0 +1,367 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (my-wallet)
+// ===============================================================
+//
+// 所有個人資料皆隔離於 /users/{userId} 命名空間之下：
+// - 一般登入使用者（非機器人）：對自身 /users/{userId}/... 保留完整讀寫（相容現有前端與備份還原）。
+// - billbot 帳號：僅能讀寫目標 owner 的 creditcard/{docId}。
+// - iris-ledger 帳號：僅能存取目標 owner 的授權子集合，且全程禁止任何 delete 操作。
+//
+// ⚠️ 部署前請將 <OWNER_UID>、<BILLBOT_UID>、<IRIS_LEDGER_UID> 替換為三個相異的
+//    實際 Firebase Auth UID（切勿將真實 UID commit 進公開 repo）。
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions（身分驗證、角色隔離與型別／邊界檢核）
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // 明確識別機器人帳號，防止機器人利用下方萬用規則讀寫「自己 UID 底下」的任意命名空間
+    function isBotAccount() {
+      return isAuthenticated() && (
+        request.auth.uid == '<BILLBOT_UID>' ||
+        request.auth.uid == '<IRIS_LEDGER_UID>'
+      );
+    }
+
+    // 一般人類使用者：僅限存取自己 UID 路徑，且排除機器人帳號（確保萬用規則與機器人規則零重疊）
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId && !isBotAccount();
+    }
+
+    // 既有帳單機器人：僅能操作指定 owner 的資料
+    function isBillBot(userId) {
+      return isAuthenticated() &&
+        request.auth.uid == '<BILLBOT_UID>' &&
+        userId == '<OWNER_UID>';
+    }
+
+    // 新帳本機器人 iris-ledger：僅能操作指定 owner 的授權路徑
+    function isIrisLedger(userId) {
+      return isAuthenticated() &&
+        request.auth.uid == '<IRIS_LEDGER_UID>' &&
+        userId == '<OWNER_UID>';
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isCurrency(val) {
+      return val is string && val in ['TWD', 'USD'];
+    }
+
+    function isValidYmdDate(val) {
+      return val is string &&
+        val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$');
+    }
+
+    function isFiniteNumber(val) {
+      return val is number && val >= -1000000000000 && val <= 1000000000000;
+    }
+
+    function isNonNegativeNumber(val) {
+      return val is number && val >= 0 && val <= 1000000000000;
+    }
+
+    function isPositiveNumber(val) {
+      return val is number && val > 0 && val <= 1000000000000;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, field, minLen, maxLen) {
+      return !(field in data) || isBoundedString(data[field], minLen, maxLen);
+    }
+
+    function isOptionalNullableId(data, field) {
+      return !(field in data) || data[field] == null || isBoundedString(data[field], 1, 64);
+    }
+
+    function isOptionalNonNegativeNumber(data, field) {
+      return !(field in data) || isNonNegativeNumber(data[field]);
+    }
+
+    function isOptionalPositiveNumber(data, field) {
+      return !(field in data) || isPositiveNumber(data[field]);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNullableBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    function isOptionalNull(data, field) {
+      return !(field in data) || data[field] == null;
+    }
+
+    // ===============================================================
+    // Domain Validators（iris-ledger 專屬寫入資料驗證器）
+    // ===============================================================
+
+    function isValidTransactionCreate(data) {
+      return hasRequiredFields(data, ['type', 'currency', 'date', 'totalAmount', 'symbol']) &&
+        hasOnlyAllowedFields(data, [
+          'type', 'currency', 'date', 'totalAmount', 'symbol',
+          'name', 'shares', 'price', 'memo', 'timestamp',
+          'loanId', 'cashSynced', 'dividendId', 'realizedGainsId',
+          'stockDocId', 'fundDocId', 'sharesBefore', 'avgCostBefore',
+          'createdStock', 'source'
+        ]) &&
+        data.type is string &&
+        data.type in ['buy', 'sell', 'dividend', 'deposit', 'withdraw', 'fund_buy'] &&
+        isCurrency(data.currency) &&
+        isValidYmdDate(data.date) &&
+        isNonNegativeNumber(data.totalAmount) &&
+        isBoundedString(data.symbol, 1, 30) &&
+        isOptionalBoundedString(data, 'name', 0, 120) &&
+        isOptionalNonNegativeNumber(data, 'shares') &&
+        isOptionalNonNegativeNumber(data, 'price') &&
+        isOptionalBoundedString(data, 'memo', 0, 500) &&
+        isOptionalTimestamp(data, 'timestamp') &&
+        isOptionalNull(data, 'loanId') &&
+        isOptionalNullableBool(data, 'cashSynced') &&
+        isOptionalNullableId(data, 'dividendId') &&
+        isOptionalNullableId(data, 'realizedGainsId') &&
+        isOptionalNullableId(data, 'stockDocId') &&
+        isOptionalNullableId(data, 'fundDocId') &&
+        isOptionalNonNegativeNumber(data, 'sharesBefore') &&
+        isOptionalNonNegativeNumber(data, 'avgCostBefore') &&
+        isOptionalBool(data, 'createdStock') &&
+        isOptionalBoundedString(data, 'source', 1, 40);
+    }
+
+    function isValidRealizedGainCreate(data) {
+      return hasRequiredFields(data, ['type', 'date', 'pnl', 'currency']) &&
+        hasOnlyAllowedFields(data, [
+          'type', 'date', 'pnl', 'currency',
+          'symbol', 'name', 'shares', 'price', 'totalAmount', 'memo',
+          'timestamp', 'loanId', 'cashSynced', 'sharesBefore',
+          'avgCostBefore', 'stockDocId', 'createdStock', 'realizedGainsId',
+          'source'
+        ]) &&
+        data.type == 'sell' &&
+        isValidYmdDate(data.date) &&
+        isFiniteNumber(data.pnl) &&
+        isCurrency(data.currency) &&
+        isOptionalBoundedString(data, 'symbol', 1, 30) &&
+        isOptionalBoundedString(data, 'name', 0, 120) &&
+        isOptionalNonNegativeNumber(data, 'shares') &&
+        isOptionalNonNegativeNumber(data, 'price') &&
+        isOptionalNonNegativeNumber(data, 'totalAmount') &&
+        isOptionalBoundedString(data, 'memo', 0, 500) &&
+        isOptionalTimestamp(data, 'timestamp') &&
+        isOptionalNull(data, 'loanId') &&
+        isOptionalNullableBool(data, 'cashSynced') &&
+        isOptionalNonNegativeNumber(data, 'sharesBefore') &&
+        isOptionalNonNegativeNumber(data, 'avgCostBefore') &&
+        isOptionalNullableId(data, 'stockDocId') &&
+        isOptionalBool(data, 'createdStock') &&
+        isOptionalNullableId(data, 'realizedGainsId') &&
+        isOptionalBoundedString(data, 'source', 1, 40);
+    }
+
+    function isValidDividendCreate(data) {
+      return hasRequiredFields(data, ['type', 'date', 'amount', 'currency']) &&
+        hasOnlyAllowedFields(data, [
+          'type', 'date', 'amount', 'currency',
+          'symbol', 'name', 'shares', 'price', 'totalAmount', 'memo',
+          'timestamp', 'loanId', 'cashSynced', 'dividendId', 'source'
+        ]) &&
+        data.type == 'dividend' &&
+        isValidYmdDate(data.date) &&
+        isPositiveNumber(data.amount) &&
+        isCurrency(data.currency) &&
+        isOptionalBoundedString(data, 'symbol', 1, 30) &&
+        isOptionalBoundedString(data, 'name', 0, 120) &&
+        isOptionalNonNegativeNumber(data, 'shares') &&
+        isOptionalNonNegativeNumber(data, 'price') &&
+        isOptionalPositiveNumber(data, 'totalAmount') &&
+        isOptionalBoundedString(data, 'memo', 0, 500) &&
+        isOptionalTimestamp(data, 'timestamp') &&
+        isOptionalNull(data, 'loanId') &&
+        isOptionalNullableBool(data, 'cashSynced') &&
+        isOptionalNullableId(data, 'dividendId') &&
+        isOptionalBoundedString(data, 'source', 1, 40);
+    }
+
+    function isValidStockCore(data) {
+      return hasRequiredFields(data, ['symbol', 'currency', 'shares', 'avgCost']) &&
+        isBoundedString(data.symbol, 1, 30) &&
+        isCurrency(data.currency) &&
+        isNonNegativeNumber(data.shares) &&
+        isNonNegativeNumber(data.avgCost);
+    }
+
+    function isValidStockCreate(data) {
+      return isValidStockCore(data) &&
+        hasOnlyAllowedFields(data, [
+          'id', 'symbol', 'name', 'currency', 'marketType',
+          'shares', 'avgCost', 'currentPrice', 'previousClose',
+          'dividends', 'hiddenFromList', 'multiplier', 'isETF',
+          'updatedAt', 'source'
+        ]) &&
+        isOptionalBoundedString(data, 'id', 1, 64) &&
+        isOptionalBoundedString(data, 'name', 0, 120) &&
+        (!('marketType' in data) || (data.marketType is string && data.marketType in ['', 'tw', 'us', 'tse', 'otc', 'esb'])) &&
+        isOptionalNonNegativeNumber(data, 'currentPrice') &&
+        isOptionalNonNegativeNumber(data, 'previousClose') &&
+        isOptionalNonNegativeNumber(data, 'dividends') &&
+        isOptionalBool(data, 'hiddenFromList') &&
+        (!('multiplier' in data) || (data.multiplier is number && data.multiplier >= -10 && data.multiplier <= 10)) &&
+        isOptionalBool(data, 'isETF') &&
+        isOptionalTimestamp(data, 'updatedAt') &&
+        isOptionalBoundedString(data, 'source', 1, 40);
+    }
+
+    function isValidStockUpdate(data) {
+      let changed = data.diff(resource.data).affectedKeys();
+      return isValidStockCore(data) &&
+        data.symbol == resource.data.symbol &&
+        data.currency == resource.data.currency &&
+        changed.hasOnly(['shares', 'avgCost', 'dividends', 'hiddenFromList', 'name', 'updatedAt']) &&
+        (!('dividends' in changed) || ('dividends' in data && isNonNegativeNumber(data.dividends))) &&
+        (!('hiddenFromList' in changed) || ('hiddenFromList' in data && data.hiddenFromList is bool)) &&
+        (!('name' in changed) || ('name' in data && isBoundedString(data.name, 0, 120))) &&
+        (!('updatedAt' in changed) || ('updatedAt' in data && data.updatedAt is timestamp));
+    }
+
+    function isValidFundDcaUpdate(data) {
+      let changed = data.diff(resource.data).affectedKeys();
+      return hasRequiredFields(data, ['costBasis', 'units', 'currentValue']) &&
+        isNonNegativeNumber(data.costBasis) &&
+        isNonNegativeNumber(data.units) &&
+        isNonNegativeNumber(data.currentValue) &&
+        changed.hasOnly(['costBasis', 'units', 'currentValue', 'nav', 'purchaseDate', 'updatedAt']) &&
+        (!('nav' in changed) || ('nav' in data && isPositiveNumber(data.nav))) &&
+        (!('purchaseDate' in changed) || ('purchaseDate' in data && isValidYmdDate(data.purchaseDate))) &&
+        (!('updatedAt' in changed) || ('updatedAt' in data && data.updatedAt is timestamp));
+    }
+
+    function isValidCashCore(data) {
+      return hasRequiredFields(data, ['twd', 'usd']) &&
+        isFiniteNumber(data.twd) &&
+        isFiniteNumber(data.usd);
+    }
+
+    function isValidCashCreate(data) {
+      return isValidCashCore(data) &&
+        hasOnlyAllowedFields(data, ['twd', 'usd', 'loan', 'updatedAt']) &&
+        (!('loan' in data) || (data.loan is number && data.loan == 0)) &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidCashUpdate(data) {
+      let changed = data.diff(resource.data).affectedKeys();
+      return isValidCashCore(data) &&
+        changed.hasOnly(['twd', 'usd', 'updatedAt']) &&
+        (!('updatedAt' in changed) || ('updatedAt' in data && data.updatedAt is timestamp));
+    }
+
+    // ===============================================================
+    // Default Deny（根層預設全部拒絕）
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // User Namespace Rules (/users/{userId})
+    // ===============================================================
+
+    match /users/{userId} {
+      // 1. 一般登入使用者（非機器人）：保留對自身所有文件與子集合的完整讀寫權限
+      allow read, write: if isOwner(userId);
+
+      match /{document=**} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // 2. billbot 專屬權限：僅限讀寫 owner 的 creditcard/{docId}
+      match /creditcard/{docId} {
+        allow read, write: if isBillBot(userId);
+      }
+
+      // 3. iris-ledger 唯讀查詢集合（僅 get, list；禁止 create/update/delete）
+      match /settings/config {
+        allow get, list: if isIrisLedger(userId);
+      }
+
+      match /futures_positions/{docId} {
+        allow get, list: if isIrisLedger(userId);
+      }
+
+      match /futures_transactions/{docId} {
+        allow get, list: if isIrisLedger(userId);
+      }
+
+      match /portfolio/futures_margin {
+        allow get, list: if isIrisLedger(userId);
+      }
+
+      match /loans/{docId} {
+        allow get, list: if isIrisLedger(userId);
+      }
+
+      match /real_estate/{docId} {
+        allow get, list: if isIrisLedger(userId);
+      }
+
+      // 4. iris-ledger 僅追加集合（Append-only：僅 get, list, create；禁止 update/delete）
+      match /transactions/{docId} {
+        allow get, list: if isIrisLedger(userId);
+        allow create: if isIrisLedger(userId) && isValidTransactionCreate(request.resource.data);
+      }
+
+      match /realized_gains/{docId} {
+        allow get, list: if isIrisLedger(userId);
+        allow create: if isIrisLedger(userId) && isValidRealizedGainCreate(request.resource.data);
+      }
+
+      match /dividends/{docId} {
+        allow get, list: if isIrisLedger(userId);
+        allow create: if isIrisLedger(userId) && isValidDividendCreate(request.resource.data);
+      }
+
+      // 5. iris-ledger 受控讀寫集合（嚴格驗證欄位與邊界；全面禁止 delete）
+      match /stocks/{docId} {
+        allow get, list: if isIrisLedger(userId);
+        allow create: if isIrisLedger(userId) && isValidStockCreate(request.resource.data);
+        allow update: if isIrisLedger(userId) && isValidStockUpdate(request.resource.data);
+      }
+
+      match /funds/{docId} {
+        allow get, list: if isIrisLedger(userId);
+        allow update: if isIrisLedger(userId) && isValidFundDcaUpdate(request.resource.data);
+      }
+
+      match /portfolio/cash {
+        allow get: if isIrisLedger(userId);
+        allow create: if isIrisLedger(userId) && isValidCashCreate(request.resource.data);
+        allow update: if isIrisLedger(userId) && isValidCashUpdate(request.resource.data);
+      }
+    }
+  }
+}

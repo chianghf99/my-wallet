@@ -1,0 +1,7 @@
+{
+  "_說明": "複製為 ~/.config/mywallet/iris_ledger.json（Windows 為 C:\\Users\\chicken\\.config\\mywallet\\iris_ledger.json）或執行 setup_iris_ledger.py 自動產生。切勿填入密碼或 commit 真實 UID 進公開 repo。",
+  "owner_uid": "填入你自己的 Firebase Auth User UID",
+  "bot_email": "iris-ledger@mywallet.local",
+  "project_id": "stock-portfolio-df6dd",
+  "api_key": "AIzaSyAh94_Z-wA_riNIXmn_btCXbTtaZny1CQg"
+}

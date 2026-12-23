@@ -2,7 +2,7 @@
 <html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Content-Security-Policy（v5.14.0）。
          重點不在 script-src —— 頁面本來就要跑 Vue 與一堆 inline script，擋不了多少。
          **真正有用的是 connect-src**：萬一哪個 CDN 被換掉、惡意程式碼真的跑起來了，
@@ -29,8 +29,6 @@
          忽略，還會每次載入都在 Console 留一條錯誤訊息，看起來像壞掉。
          GitHub Pages 不能自訂回應標頭，所以「禁止被別人 iframe 嵌入」目前做不到；
          真的需要就得換到設得了標頭的主機（例如 Cloudflare Pages）。 -->
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="theme-color" content="#6366f1">
     <!-- 外部資源皆已鎖定版本並加上 SRI（Subresource Integrity）。
          瀏覽器會比對下載內容的雜湊，不符即拒絕執行 —— 即使 CDN 被入侵或連線遭劫持，
          也無法把函式庫換成惡意版本。注意：升級版本時 integrity 雜湊必須同步更新，
@@ -105,6 +103,7 @@
         integrity="sha384-7TetnPNdXXu6qURzIEXWCwpXedGGBJSXIR5Cv0gOWTB34UD5TxPHx33PhjA6wFQ3" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
     <style>
+        [v-cloak] { display: none !important; }
         :root {
             --glass-bg: rgba(255, 255, 255, 0.7);
             --glass-border: rgba(255, 255, 255, 0.5);
@@ -235,7 +234,7 @@
         <!-- Sidebar (Desktop) -->
         <aside class="hidden lg:flex w-72 h-screen sticky top-0 flex-col glass border-r border-slate-200 dark:border-slate-800 p-8 z-50">
             <div class="mb-12 flex items-center gap-3">
-                <a href="https://chianghf99.github.io/my-wallet/" class="w-10 h-10 rounded-xl glass flex items-center justify-center text-slate-400 hover:text-indigo-500 hover:bg-white/50 dark:hover:bg-slate-800 transition-colors" title="回到首頁">
+                <a href="./index.html" class="w-10 h-10 rounded-xl glass flex items-center justify-center text-slate-400 hover:text-indigo-500 hover:bg-white/50 dark:hover:bg-slate-800 transition-colors" title="回到首頁">
                     <i class="fas fa-home text-lg"></i>
                 </a>
                 <div class="flex items-center gap-2">
@@ -268,7 +267,7 @@
             </div>
             
             <div class="flex items-center gap-3">
-                <a href="https://chianghf99.github.io/my-wallet/" class="w-8 h-8 rounded-lg glass flex items-center justify-center text-slate-400 hover:text-indigo-500 transition-colors" title="回到主頁">
+                <a href="./index.html" class="w-8 h-8 rounded-lg glass flex items-center justify-center text-slate-400 hover:text-indigo-500 transition-colors" title="回到主頁">
                     <i class="fas fa-home"></i>
                 </a>
                 <button @click="showMobileMenu = true" class="w-8 h-8 rounded-lg glass flex items-center justify-center text-slate-500 dark:text-slate-300">
@@ -475,7 +474,7 @@
                                     <div class="w-1.5 h-5 bg-indigo-500 rounded-full"></div>
                                     <h4 class="text-sm font-black text-slate-500 dark:text-slate-400 tracking-wide">{{ formatMonthLabel(month) }}</h4>
                                 </div>
-                                <span class="text-sm font-black text-slate-600 dark:text-slate-300">${{ group.total.toLocaleString() }}</span>
+                                <span class="text-sm font-black text-slate-600 dark:text-slate-300">${{ maskAmount(group.total) }}</span>
                             </div>
                             <div v-for="item in group.items" :key="item.id" class="glass p-4 rounded-2xl flex items-center justify-between hover:bg-white/80 dark:hover:bg-slate-800/80 transition-all">
                                 <div class="flex items-center gap-4">
@@ -496,6 +495,9 @@
                                             {{ item.status === 'paid' ? '✓ 已入帳' : '略過' }}
                                         </div>
                                     </div>
+                                    <button v-if="item.status === 'paid'" @click="markAsUnpaid(item.id)" class="w-8 h-8 rounded-lg flex items-center justify-center text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-all cursor-pointer" title="移回待繳">
+                                        <i class="fas fa-undo"></i>
+                                    </button>
                                     <button @click="deleteBill(item.id)" class="w-8 h-8 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-all cursor-pointer" title="刪除">
                                         <i class="fas fa-trash-alt"></i>
                                     </button>
@@ -512,19 +514,27 @@
                         <div class="glass p-6 rounded-3xl space-y-4">
                             <!-- Quick select -->
                             <div class="flex flex-wrap gap-2">
-                                <button @click="setAnalysisPeriod('thisYear')" class="px-4 py-2 rounded-xl text-xs font-black bg-indigo-500 text-white shadow shadow-indigo-500/30 active:scale-95 transition-all">今年</button>
-                                <button @click="setAnalysisPeriod('6m')" class="px-4 py-2 rounded-xl text-xs font-black glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300 active:scale-95 transition-all">過去 6 月</button>
-                                <button @click="setAnalysisPeriod('12m')" class="px-4 py-2 rounded-xl text-xs font-black glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300 active:scale-95 transition-all">過去 12 月</button>
-                                <button @click="setAnalysisPeriod('all')" class="px-4 py-2 rounded-xl text-xs font-black glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300 active:scale-95 transition-all">全部</button>
+                                <button @click="setAnalysisPeriod('thisYear')"
+                                        :class="activeAnalysisPeriod === 'thisYear' ? 'bg-indigo-500 text-white shadow shadow-indigo-500/30' : 'glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300'"
+                                        class="px-4 py-2 rounded-xl text-xs font-black active:scale-95 transition-all">今年</button>
+                                <button @click="setAnalysisPeriod('6m')"
+                                        :class="activeAnalysisPeriod === '6m' ? 'bg-indigo-500 text-white shadow shadow-indigo-500/30' : 'glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300'"
+                                        class="px-4 py-2 rounded-xl text-xs font-black active:scale-95 transition-all">過去 6 月</button>
+                                <button @click="setAnalysisPeriod('12m')"
+                                        :class="activeAnalysisPeriod === '12m' ? 'bg-indigo-500 text-white shadow shadow-indigo-500/30' : 'glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300'"
+                                        class="px-4 py-2 rounded-xl text-xs font-black active:scale-95 transition-all">過去 12 月</button>
+                                <button @click="setAnalysisPeriod('all')"
+                                        :class="activeAnalysisPeriod === 'all' ? 'bg-indigo-500 text-white shadow shadow-indigo-500/30' : 'glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300'"
+                                        class="px-4 py-2 rounded-xl text-xs font-black active:scale-95 transition-all">全部</button>
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                                 <div>
                                     <label class="block text-xs font-black text-slate-400 uppercase mb-2">開始日期</label>
-                                    <input type="date" v-model="analysisStart" class="w-full glass px-4 py-3 rounded-xl outline-none dark:text-slate-100">
+                                    <input type="date" v-model="analysisStart" @input="activeAnalysisPeriod = 'custom'" class="w-full glass px-4 py-3 rounded-xl outline-none dark:text-slate-100">
                                 </div>
                                 <div>
                                     <label class="block text-xs font-black text-slate-400 uppercase mb-2">結束日期</label>
-                                    <input type="date" v-model="analysisEnd" class="w-full glass px-4 py-3 rounded-xl outline-none dark:text-slate-100">
+                                    <input type="date" v-model="analysisEnd" @input="activeAnalysisPeriod = 'custom'" class="w-full glass px-4 py-3 rounded-xl outline-none dark:text-slate-100">
                                 </div>
                                 <div>
                                     <label class="block text-xs font-black text-slate-400 uppercase mb-2">銀行篩選</label>
@@ -779,11 +789,30 @@
                             </div>
                         </div>
                         
+                        <!-- 搜尋與全部展開／收合 -->
+                        <div class="flex flex-col sm:flex-row gap-3 px-2">
+                            <div class="relative flex-1">
+                                <i class="fas fa-search absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                <input type="text" v-model="cardSearch" placeholder="搜尋銀行、卡名、暱稱、末四碼或備註..."
+                                       class="w-full pl-11 pr-4 py-3 rounded-2xl glass focus:ring-2 focus:ring-indigo-500 transition-all outline-none text-sm font-medium dark:text-slate-100">
+                            </div>
+                            <button v-if="filteredGroupedCards.length > 0" @click="toggleAllBanks"
+                                    class="px-4 py-3 rounded-2xl glass hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-slate-600 dark:text-slate-300 font-black text-xs active:scale-95 transition-all whitespace-nowrap flex items-center justify-center gap-1.5">
+                                <i class="fas" :class="areAllBanksExpanded ? 'fa-compress-alt' : 'fa-expand-alt'"></i>
+                                <span>{{ areAllBanksExpanded ? '收合全部' : '展開全部' }}</span>
+                            </button>
+                        </div>
+
                         <!-- Card Editor Form has been moved to Modal Popup at the bottom -->
                         
                         <!-- 分組折疊卡片列表 -->
+                        <div v-if="filteredGroupedCards.length === 0 && cardSearch.trim()" class="glass rounded-3xl p-10 text-center border-dashed border-2">
+                            <i class="fas fa-search text-slate-300 dark:text-slate-600 text-3xl mb-3"></i>
+                            <h4 class="text-base font-bold text-slate-700 dark:text-slate-200">找不到符合條件的卡片</h4>
+                            <p class="text-xs text-slate-400 mt-1">請嘗試其他關鍵字，或清空搜尋框</p>
+                        </div>
                         <div class="space-y-6">
-                            <div v-for="group in groupedCards" :key="group.bank" class="border border-slate-100 dark:border-slate-800/80 rounded-2xl overflow-hidden bg-slate-50/30 dark:bg-slate-900/10">
+                            <div v-for="group in filteredGroupedCards" :key="group.bank" class="border border-slate-100 dark:border-slate-800/80 rounded-2xl overflow-hidden bg-slate-50/30 dark:bg-slate-900/10">
                                 <!-- 銀行標題列 (點選切換折疊) -->
                                 <div @click="expandedBanks[group.bank] = !expandedBanks[group.bank]"
                                      class="flex items-center justify-between px-6 py-4 cursor-pointer hover:bg-slate-100/40 dark:hover:bg-slate-800/20 transition-all select-none border-b border-slate-100/50 dark:border-slate-800/30">
@@ -813,7 +842,7 @@
                                 </div>
                                 
                                 <!-- 該銀行底下的卡片清單 -->
-                                 <div v-show="expandedBanks[group.bank]" class="p-6 bg-white/10 dark:bg-slate-950/5">
+                                 <div v-show="expandedBanks[group.bank] || !!cardSearch.trim()" class="p-6 bg-white/10 dark:bg-slate-950/5">
                                     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                         <div v-for="card in group.cards" :key="card.originalIndex" class="group">
                                             <!-- 3D Card Container -->
@@ -919,22 +948,35 @@
             </div>
 
         </main>
+
+        <!-- Mobile Bottom Tab Bar -->
+        <nav class="lg:hidden fixed bottom-0 left-0 right-0 z-[80] glass border-t border-slate-200 dark:border-slate-800 px-2 pt-2 safe-bottom">
+            <div class="grid grid-cols-5 gap-1">
+                <button v-for="item in navItems" :key="'tab-' + item.id"
+                        @click="activePage = item.id"
+                        class="flex flex-col items-center justify-center py-1.5 rounded-xl transition-all active:scale-95"
+                        :class="activePage === item.id ? 'text-indigo-500 font-black' : 'text-slate-400 dark:text-slate-500 font-bold'">
+                    <i :class="item.icon" class="text-lg mb-0.5"></i>
+                    <span class="text-[10px] leading-tight">{{ item.shortLabel }}</span>
+                </button>
+            </div>
+        </nav>
     </div>
 
     <!-- Add/Edit Modal -->
     <div v-if="showAddModal" class="fixed inset-0 z-[1000] flex items-center justify-center px-4 overflow-y-auto">
-        <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" @click="showAddModal = false"></div>
+        <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" @click="closeAddModal"></div>
         <div class="glass w-full max-w-md rounded-[2.5rem] p-8 relative z-10 animate-in fade-in zoom-in duration-300">
-            <h3 class="text-2xl font-black text-slate-800 dark:text-white mb-6">新增帳單</h3>
+            <h3 class="text-2xl font-black text-slate-800 dark:text-white mb-6">{{ editingBillId ? '編輯帳單' : '新增帳單' }}</h3>
             
             <!-- AI PDF Upload Section -->
-            <div class="mb-8 p-5 bg-indigo-50 dark:bg-indigo-900/20 rounded-3xl border-2 border-indigo-200 dark:border-indigo-800 border-dashed">
+            <div v-if="!editingBillId" class="mb-8 p-5 bg-indigo-50 dark:bg-indigo-900/20 rounded-3xl border-2 border-indigo-200 dark:border-indigo-800 border-dashed">
                 <div class="flex items-center gap-3 mb-4 text-indigo-600 dark:text-indigo-400">
                     <i class="fas fa-robot text-xl"></i>
                     <span class="font-black">離線 AI 帳單解析</span>
                 </div>
                 <div class="space-y-3">
-                    <input type="file" @change="onFileChange" accept="application/pdf" class="w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-black file:bg-indigo-500 file:text-white hover:file:bg-indigo-600">
+                    <input :key="pdfInputKey" type="file" @change="onFileChange" accept="application/pdf" class="w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-black file:bg-indigo-500 file:text-white hover:file:bg-indigo-600">
                     <input type="password" v-model="pdfPassword" placeholder="PDF 密碼" class="w-full glass px-4 py-2 rounded-xl text-sm outline-none dark:text-white">
                     <button @click="parsePDF" class="w-full py-3 bg-indigo-500 text-white font-black rounded-xl text-sm shadow-lg shadow-indigo-500/20">開始解析</button>
                 </div>
@@ -974,7 +1016,7 @@
                     <button type="submit" class="flex-1 py-4 bg-slate-800 dark:bg-white dark:text-slate-900 text-white font-black rounded-2xl shadow-xl active:scale-95 transition-all">
                         {{ editingBillId ? '更新帳單' : '確認新增' }}
                     </button>
-                    <button type="button" @click="showAddModal = false" class="px-8 py-4 bg-slate-100 dark:bg-slate-800 text-slate-500 font-black rounded-2xl">
+                    <button type="button" @click="closeAddModal" class="px-8 py-4 bg-slate-100 dark:bg-slate-800 text-slate-500 font-black rounded-2xl">
                         取消
                     </button>
                 </div>
@@ -1158,12 +1200,15 @@ createApp({
         
         const pdfFile = ref(null);
         const pdfPassword = ref("");
+        const pdfInputKey = ref(0);
         
         const historySearch = ref("");
         const historyPeriod = ref("3m");
+        const cardSearch = ref("");
         
+        const activeAnalysisPeriod = ref('thisYear');
         const analysisStart = ref(`${new Date().getFullYear()}-01-01`);
-        const analysisEnd = ref(new Date().toISOString().split('T')[0]);
+        const analysisEnd = ref(CardExport.formatLocalDate(new Date()));
         const analysisBank = ref("all");
         const exportIncludeAddress = ref(false);
         
@@ -1176,6 +1221,13 @@ createApp({
         ];
 
         const changelog = [
+            { version: 'v5.22.0', date: '2026-12-23', items: [
+                '修正：匯入離線 JSON 備份重載後，不再被雲端自動下載覆蓋還原結果，並同步推進對齊時間避免後續手動上傳把舊雲端帳單救回。',
+                '修正：本機資料解析異常時（loadLocal）不再中斷安全鎖與雲端同步初始化。',
+                '修正：隱私模式補齊遮蔽歷史紀錄月總額與統計圖表（Y 軸與 Tooltip），切換深／淺色模式與隱私模式會即時重繪圖表。',
+                '修正：統一改用本地日期解析與格式化（避免台北凌晨 00:00–07:59 跨日偏移），修復「此期無帳單」在凌晨失效與未知日期排序異常；匯出 Markdown / Excel 亦排除 skipped 假帳單不計入消費統計與已繳筆數。',
+                '優化：補回手機版固定底部導覽列、卡片頁新增搜尋框與展開／收合全部、歷史紀錄新增「移回待繳」按鈕、編輯帳單 Modal 切換標題並隱藏 PDF 區塊且自動清除 PDF 密碼、Esc 關閉彈窗、統計快速按鈕響應式高亮與 14 色圖表調色盤、回首頁連結改為相對路徑。'
+            ] },
             { version: 'v5.21.0', date: '2026-12-23', items: [
                 '調整：「匯出 Excel」由原本僅含 4 欄帳單的 CSV 升級為零外部相依的多工作表真 .xlsx（總覽、卡片清單、帳單明細、消費統計 4 個分頁），保留末四碼與自扣帳戶前導零、套用千分位與百分比格式並支援自動欄寬。',
                 '安全性：Excel 匯出與 Markdown 匯出共用同一個通訊地址隱私保護開關（預設關閉，絕不輸出 enc_address 密文），亦已於「系統設定 → 資料備份與還原」加入匯出 Excel (.xlsx) 按鈕。'
@@ -1298,9 +1350,26 @@ createApp({
             { version: 'v4.0.0', date: '2024-05-05', items: ['全面重構為 Vue 3 + Tailwind', '強化 Firebase 雲端同步系統', '導入 Glassmorphism 設計語彙', '新增離線 PDF 解析引擎'] }
         ];
 
+        // 本地日期解析（YYYY-MM-DD -> 本地午夜毫秒；無效回 null，避免 UTC 偏移與 NaN）
+        const parseLocalDateMs = (dateStr) => {
+            const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(String(dateStr || '').trim());
+            if (!m) return null;
+            const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+            const dt = new Date(y, mo, d);
+            if (dt.getFullYear() !== y || dt.getMonth() !== mo || dt.getDate() !== d) return null;
+            return dt.getTime();
+        };
+
         // Computed
         const unpaidBills = computed(() => {
-            return bills.value.filter(b => b.status === 'unpaid').sort((a,b) => new Date(a.date) - new Date(b.date));
+            return bills.value.filter(b => b.status === 'unpaid').sort((a, b) => {
+                const ta = parseLocalDateMs(a.date);
+                const tb = parseLocalDateMs(b.date);
+                if (ta === null && tb === null) return 0;
+                if (ta === null) return 1;
+                if (tb === null) return -1;
+                return ta - tb;
+            });
         });
 
         const totalUnpaidAmount = computed(() => {
@@ -1340,8 +1409,8 @@ createApp({
                                      (getBankKeyword(b.name) && getBankKeyword(b.name) === getBankKeyword(card.name));
                     if (!isLinked) return false;
                     if (!b.date || b.date === '未知日期') return false;
-                    const billDate = new Date(b.date);
-                    return billDate >= stmtDate;
+                    const billMs = parseLocalDateMs(b.date);
+                    return billMs !== null && billMs >= stmtDate.getTime();
                 });
                 
                 if (!hasBill) {
@@ -1376,10 +1445,21 @@ createApp({
         });
 
         const filteredHistory = computed(() => {
-            let list = bills.value.filter(b => b.status === 'paid' || b.status === 'skipped').sort((a,b) => new Date(b.date) - new Date(a.date));
+            let list = bills.value.filter(b => b.status === 'paid' || b.status === 'skipped').sort((a, b) => {
+                const ta = parseLocalDateMs(a.date);
+                const tb = parseLocalDateMs(b.date);
+                if (ta === null && tb === null) return 0;
+                if (ta === null) return 1;
+                if (tb === null) return -1;
+                return tb - ta;
+            });
             if (historyPeriod.value === '3m') {
-                const limit = new Date(); limit.setDate(limit.getDate() - 90);
-                list = list.filter(b => new Date(b.date) >= limit);
+                const now = new Date();
+                const limit = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 90).getTime();
+                list = list.filter(b => {
+                    const ms = parseLocalDateMs(b.date);
+                    return ms !== null && ms >= limit;
+                });
             }
             if (historySearch.value) {
                 const s = historySearch.value.toLowerCase();
@@ -1398,7 +1478,7 @@ createApp({
         });
 
         const analysisTotal = computed(() => {
-            return analysisBills.value.reduce((s,b) => s + b.amount, 0);
+            return analysisBills.value.reduce((s, b) => s + (Number(b.amount) || 0), 0);
         });
 
         const uniqueBanks = computed(() => {
@@ -1502,6 +1582,36 @@ createApp({
             return Object.values(groups);
         });
 
+        // 供卡片管理頁搜尋過濾用，不改動原始 groupedCards（匯出 MD/XLSX 必須保留全部卡片）
+        const filteredGroupedCards = computed(() => {
+            const q = cardSearch.value.trim().toLowerCase();
+            if (!q) return groupedCards.value;
+            return groupedCards.value
+                .map((group) => {
+                    const bankHit = (group.bank || '').toLowerCase().includes(q);
+                    const matched = bankHit
+                        ? group.cards
+                        : group.cards.filter((c) => [
+                            c.name, c.displayName, c.nickname, c.last4,
+                            c.org, c.ticket, c.notes, c.autopayFrom
+                        ].some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q)));
+                    return matched.length ? { bank: group.bank, cards: matched } : null;
+                })
+                .filter(Boolean);
+        });
+
+        const areAllBanksExpanded = computed(() => {
+            const list = filteredGroupedCards.value;
+            return list.length > 0 && list.every((g) => !!expandedBanks.value[g.bank]);
+        });
+
+        const toggleAllBanks = () => {
+            const expand = !areAllBanksExpanded.value;
+            filteredGroupedCards.value.forEach((g) => {
+                expandedBanks.value[g.bank] = expand;
+            });
+        };
+
         const totalCardsCount = computed(() => cards.value.length);
         const totalCardsLimit = computed(() => {
             const bankLimits = {};
@@ -1523,7 +1633,19 @@ createApp({
             auth.onAuthStateChanged(u => {
                 user.value = u;
                 if (u) {
-                    triggerSync('download', true);
+                    let skipAutoDownload = false;
+                    try {
+                        if (sessionStorage.getItem('card_skip_next_cloud_download') === '1') {
+                            sessionStorage.removeItem('card_skip_next_cloud_download');
+                            skipAutoDownload = true;
+                        }
+                    } catch (e) {}
+                    if (skipAutoDownload) {
+                        syncStatus.value = '已還原本機備份（尚未上傳雲端）';
+                        showToast('已載入本機備份，確認無誤後請按「手動上傳備份」');
+                    } else {
+                        triggerSync('download', true);
+                    }
                 }
             });
         };
@@ -2636,13 +2758,14 @@ createApp({
             const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
-            const dateStr = new Date().toISOString().split('T')[0];
+            const dateStr = CardExport.formatLocalDate(new Date());
             a.href = url;
             a.download = `mycreditcard_backup_${dateStr}.json`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
+            showToast('✅ 已匯出 JSON 備份檔');
         };
 
 
@@ -2688,7 +2811,11 @@ createApp({
                                 : data.app_pin_hash
                                 ? '安全密碼鎖已一併還原，請用原本的 PIN 解鎖即可。'
                                 : '注意：此備份不含安全密碼設定，請還原後至「設定」重新設定 PIN。';
-                            alert(`還原成功！\n\n${pinMsg}\n\n網頁即將自動重新整理以載入資料。`);
+                            // 防止重載後 onAuthStateChanged 自動拿雲端覆蓋剛還原的備份；
+                            // 並將水位線設為當下，確保稍後按「手動上傳備份」時不會把舊雲端帳單救回
+                            localStorage.setItem(LAST_CLOUD_SYNC_KEY, String(Date.now()));
+                            try { sessionStorage.setItem('card_skip_next_cloud_download', '1'); } catch (e) {}
+                            alert(`還原成功！\n\n${pinMsg}\n\n若已登入 Google，重載後不會自動以雲端覆蓋還原結果，確認無誤後請至「系統設定 → 資料備份與還原」按「手動上傳備份」同步至雲端。\n\n網頁即將自動重新整理以載入資料。`);
                             window.location.reload();
                         } else {
                             alert('備份檔案格式不正確，找不到 cards 或 bills 欄位。');
@@ -2748,10 +2875,11 @@ createApp({
         const saveLocal = () => localStorage.setItem('myCreditData', JSON.stringify({ bills: bills.value, cards: cards.value }));
         const loadLocal = () => {
             const s = localStorage.getItem('myCreditData');
-            if (s) {
+            if (!s) return;
+            try {
                 const d = JSON.parse(s);
-                bills.value = d.bills || [];
-                cards.value = d.cards || [];
+                bills.value = Array.isArray(d.bills) ? d.bills : [];
+                cards.value = Array.isArray(d.cards) ? d.cards : [];
                 
                 // Migrate: Ensure every card has a unique ID, and normalize names to official bank names
                 let migrated = false;
@@ -2814,11 +2942,29 @@ createApp({
                 if (migrated) {
                     saveLocal();
                 }
+            } catch (e) {
+                console.error('[LoadLocal] 本機資料解析失敗:', e);
+                alert('本機資料格式異常，無法讀取。若曾登入 Google，請等待雲端同步還原或手動匯入備份檔。');
+                bills.value = [];
+                cards.value = [];
             }
+        };
+
+        const clearPdfInput = () => {
+            pdfPassword.value = '';
+            pdfFile.value = null;
+            pdfInputKey.value++;
+        };
+
+        const closeAddModal = () => {
+            showAddModal.value = false;
+            clearPdfInput();
+            resetBillForm();
         };
 
         const startAddBill = () => {
             resetBillForm();
+            clearPdfInput();
             showAddModal.value = true;
         };
 
@@ -2936,8 +3082,7 @@ createApp({
             }
             
             saveLocal();
-            showAddModal.value = false;
-            resetBillForm();
+            closeAddModal();
             if(user.value) triggerSync('upload', true);
         };
 
@@ -2951,6 +3096,16 @@ createApp({
                 bill.status = 'paid';
                 saveLocal();
                 if(user.value) triggerSync('upload', true);
+            }
+        };
+
+        const markAsUnpaid = (id) => {
+            const bill = bills.value.find(b => b.id === id);
+            if (bill) {
+                bill.status = 'unpaid';
+                saveLocal();
+                showToast('已移回待繳帳單');
+                if (user.value) triggerSync('upload', true);
             }
         };
 
@@ -3096,6 +3251,10 @@ createApp({
         };
         
         const saveCard = () => {
+            if (!cardForm.name || !cardForm.name.trim()) {
+                alert('請輸入銀行名稱');
+                return;
+            }
             const pin = getPinKey();
 
             // Preserve or generate unique ID for linking
@@ -3154,7 +3313,7 @@ createApp({
         const skipCardStatement = (alertObj) => {
             const card = cards.value.find(c => c.id === alertObj.cardId);
             if (!card) return;
-            const todayStr = new Date().toISOString().split('T')[0];
+            const todayStr = CardExport.formatLocalDate(new Date());
             const dummyBill = {
                 id: Date.now().toString(),
                 name: card.name + (card.nickname ? ` (${card.nickname})` : '') + ' - 無帳單',
@@ -3285,15 +3444,16 @@ createApp({
 
         const setAnalysisPeriod = (period) => {
             const now = new Date();
-            analysisEnd.value = now.toISOString().split('T')[0];
+            activeAnalysisPeriod.value = period;
+            analysisEnd.value = CardExport.formatLocalDate(now);
             if (period === 'thisYear') {
                 analysisStart.value = `${now.getFullYear()}-01-01`;
             } else if (period === '6m') {
-                const d = new Date(now); d.setMonth(d.getMonth() - 6);
-                analysisStart.value = d.toISOString().split('T')[0];
+                const d = new Date(now.getFullYear(), now.getMonth() - 6, now.getDate());
+                analysisStart.value = CardExport.formatLocalDate(d);
             } else if (period === '12m') {
-                const d = new Date(now); d.setMonth(d.getMonth() - 12);
-                analysisStart.value = d.toISOString().split('T')[0];
+                const d = new Date(now.getFullYear(), now.getMonth() - 12, now.getDate());
+                analysisStart.value = CardExport.formatLocalDate(d);
             } else {
                 analysisStart.value = '2020-01-01';
             }
@@ -3355,7 +3515,11 @@ createApp({
                         }
                     } catch (e) {
                         alert("PDF 讀取失敗，密碼可能錯誤。");
-                    } finally { isLoading.value = false; loadingText.value = "同步中..."; }
+                    } finally {
+                        pdfPassword.value = "";
+                        isLoading.value = false;
+                        loadingText.value = "同步中...";
+                    }
                 };
                 reader.readAsArrayBuffer(pdfFile.value);
             } catch (e) {
@@ -3426,18 +3590,38 @@ createApp({
 
             const bankData = {}; const monthData = {};
             analysisBills.value.forEach(b => {
-                const bank = getOfficialBankName(b.name); bankData[bank] = (bankData[bank] || 0) + b.amount;
-                const month = b.date.substring(0,7); monthData[month] = (monthData[month] || 0) + b.amount;
+                const amount = Number(b.amount) || 0;
+                const bank = getOfficialBankName(b.name); bankData[bank] = (bankData[bank] || 0) + amount;
+                const month = String(b.date || '').substring(0, 7); monthData[month] = (monthData[month] || 0) + amount;
             });
+
+            const tickColor = theme.value === 'dark' ? '#94a3b8' : '#64748b';
+            const gridColor = theme.value === 'dark' ? '#1e293b' : '#f1f5f9';
+            const privacy = isPrivacyOn.value;
+            const palette = [
+                '#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6',
+                '#14b8a6', '#f97316', '#ef4444', '#84cc16', '#06b6d4', '#a855f7',
+                '#eab308', '#64748b'
+            ];
 
             if(bChart) bChart.destroy();
             bChart = new Chart(ctxBank, {
                 type: 'doughnut',
                 data: {
                     labels: Object.keys(bankData),
-                    datasets: [{ data: Object.values(bankData), backgroundColor: ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6'], borderWidth: 0 }]
+                    datasets: [{ data: Object.values(bankData), backgroundColor: palette, borderWidth: 0 }]
                 },
-                options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, color: theme.value === 'dark' ? '#94a3b8' : '#64748b' } } } }
+                options: {
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { position: 'bottom', labels: { usePointStyle: true, color: tickColor } },
+                        tooltip: {
+                            callbacks: {
+                                label: (ctx) => `${ctx.label}: ${privacy ? '****' : 'NT$ ' + Number(ctx.raw || 0).toLocaleString()}`
+                            }
+                        }
+                    }
+                }
             });
 
             const sortedMonths = Object.keys(monthData).sort();
@@ -3448,7 +3632,28 @@ createApp({
                     labels: sortedMonths,
                     datasets: [{ label: '支出', data: sortedMonths.map(m => monthData[m]), backgroundColor: '#6366f1', borderRadius: 8 }]
                 },
-                options: { maintainAspectRatio: false, scales: { x: { grid: { display: false } }, y: { beginAtZero: true, grid: { color: theme.value === 'dark' ? '#1e293b' : '#f1f5f9' } } }, plugins: { legend: { display: false } } }
+                options: {
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: { grid: { display: false }, ticks: { color: tickColor } },
+                        y: {
+                            beginAtZero: true,
+                            grid: { color: gridColor },
+                            ticks: {
+                                color: tickColor,
+                                callback: (val) => privacy ? '****' : Number(val).toLocaleString()
+                            }
+                        }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            callbacks: {
+                                label: (ctx) => `支出: ${privacy ? '****' : 'NT$ ' + Number(ctx.raw || 0).toLocaleString()}`
+                            }
+                        }
+                    }
+                }
             });
         };
 
@@ -3461,6 +3666,13 @@ createApp({
                 } else if (e.key === 'Escape' || e.key === 'c' || e.key === 'C') {
                     pressKey('clear');
                 }
+                return;
+            }
+            if (e.key === 'Escape') {
+                if (showAddModal.value) closeAddModal();
+                else if (showCardEditor.value) showCardEditor.value = false;
+                else if (showChangelog.value) showChangelog.value = false;
+                else if (showMobileMenu.value) showMobileMenu.value = false;
             }
         };
 
@@ -3482,17 +3694,18 @@ createApp({
         });
 
         watch(activePage, (p) => {
-            if(p === 'analysis') {
+            if (p === 'analysis') {
                 nextTick(() => {
-                    // 增加多次嘗試，確保 Canvas 渲染時 DOM 已經穩定
-                    setTimeout(() => renderCharts(), 100);
-                    setTimeout(() => renderCharts(), 500);
+                    // 等待 fade mode="out-in" 300ms 過場結束後單次繪製，避免雙重閃爍
+                    setTimeout(() => {
+                        if (activePage.value === 'analysis') renderCharts();
+                    }, 320);
                 });
             }
         }, { immediate: true });
 
-        watch([analysisStart, analysisEnd, analysisBank, bills], () => {
-            if(activePage.value === 'analysis') {
+        watch([analysisStart, analysisEnd, analysisBank, bills, theme, isPrivacyOn], () => {
+            if (activePage.value === 'analysis') {
                 nextTick(() => renderCharts());
             }
         }, { deep: true });
@@ -3529,13 +3742,13 @@ createApp({
             toastMessage,
             isLocked, pinBuffer, isLoading, loadingText, user, activePage, theme, isPrivacyOn, syncStatus, bills, cards,
             showAddModal, showChangelog, showCardEditor, showMobileMenu, billForm, editingBillId, cardForm, editingCardIndex,
-            pdfPassword, historySearch, historyPeriod, analysisStart, analysisEnd, analysisBank,
+            pdfPassword, pdfInputKey, historySearch, historyPeriod, cardSearch, activeAnalysisPeriod, analysisStart, analysisEnd, analysisBank,
             navItems, changelog, unpaidBills, totalUnpaidAmount, filteredHistory, groupedHistory, analysisBills, analysisTotal, uniqueBanks, statementAlerts, groupedStatementAlerts,
             loginGoogle, logout, triggerSync, pressKey, setPin, removePin, isPinSet, newPin, toggleTheme, togglePrivacy,
-            submitBill, markAsPaid, editBill, deleteBill, startAddCard, editCard, saveCard, deleteCard, skipCardStatement, quickAddBillForCard,
+            submitBill, markAsPaid, markAsUnpaid, editBill, deleteBill, startAddCard, editCard, saveCard, deleteCard, skipCardStatement, quickAddBillForCard,
             formatDate, getBillIcon, getBillStatusClass, getCardAutopay, getUrgencyBar, formatMonthLabel, setAnalysisPeriod, getBankGradientClass,
-            onFileChange, parsePDF, exportToExcel, exportMarkdown, exportIncludeAddress, decryptField, getPinKey, groupedCards, expandedBanks, expandedCards, totalCardsCount, totalCardsLimit,
-            commonBanksList, startAddBill, associatedCard, onBillNameInput, getCardOrgIcon, getBillCardInfo,
+            onFileChange, parsePDF, exportToExcel, exportMarkdown, exportIncludeAddress, decryptField, getPinKey, groupedCards, filteredGroupedCards, areAllBanksExpanded, toggleAllBanks, expandedBanks, expandedCards, totalCardsCount, totalCardsLimit,
+            commonBanksList, startAddBill, closeAddModal, associatedCard, onBillNameInput, getCardOrgIcon, getBillCardInfo,
             exportBackup, importBackup, getOfficialBankName, getTicketBadgeClass, getTicketIcon, quickAddCardForBank,
             encryptionMode, showUnlockPassphrase, unlockPassphraseInput, pendingPassphraseKey, masterPassphrase, masterPassphraseConfirm,
             setupPassphrase, unlockWithPassphrase, getCardAddress, toggleCardFlip, maskAmount, getCardExpiry,

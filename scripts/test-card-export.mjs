@@ -414,6 +414,43 @@ const customBytes = buildXlsxBytes([
 const customEntries = parseZipEntries(customBytes);
 expectTrue('工作表名稱自動清洗、截斷至 31 字元並去重', customEntries['xl/workbook.xml'].text.includes('name="非法字元名稱超過三十一字元ABCDEFGHIJKLMNOPQR"') && customEntries['xl/workbook.xml'].text.includes('name="非法字元名稱超過三十一字元ABCDEFGHIJKLMNOP_2"'));
 
+// 9. skipped（「此期無帳單」）不計入已繳筆數與消費統計，狀態顯示「略過」
+const billsWithSkipped = [
+    ...fakeBills,
+    { id: 's1', name: '範例銀行 - 無帳單', amount: 0, date: '2026-12-01', status: 'skipped' }
+];
+const mdWithSkipped = buildCreditCardMarkdown({
+    cards: fakeCards,
+    bills: billsWithSkipped,
+    groupedCards: fakeGrouped,
+    totalCardsLimit: 100000,
+    exportedAt: fixedDate,
+    getOfficialBankName: fakeOfficialBank
+});
+expectTrue('MD skipped 顯示為略過而非英文', mdWithSkipped.includes('| 範例銀行 - 無帳單 | 0 | 2026-12-01 | 略過 |') && !mdWithSkipped.includes('| skipped |'));
+expectTrue('MD 歷史已繳筆數排除 skipped', mdWithSkipped.includes('- 歷史已繳帳單：3 筆，合計 NT$ 7,000'));
+expectTrue('MD 消費統計 2026 筆數排除 skipped', mdWithSkipped.includes('| 2026 年 | 4 | 7,500 |'));
+expectTrue('MD 依銀行彙總筆數排除 skipped', mdWithSkipped.includes('| 範例銀行 | 3 | 6,500 | 65.0% |'));
+
+const wbWithSkipped = buildCreditCardWorkbookData({
+    cards: excelCards,
+    bills: billsWithSkipped,
+    groupedCards: excelGrouped,
+    totalCardsLimit: 120000,
+    exportedAt: fixedDate,
+    getOfficialBankName: fakeOfficialBank
+});
+expect('Excel 總覽歷史已繳筆數排除 skipped', wbWithSkipped[0].rows[7][1], { v: 3, s: 2 });
+expectTrue('Excel 帳單明細 skipped 狀態顯示略過', wbWithSkipped[2].rows.some((r) => r[0] === '略過' && r[2] === '範例銀行 - 無帳單'));
+expect('Excel 消費統計年度合計排除 skipped', wbWithSkipped[3].rows[4], [{ v: '合計', s: 1 }, { v: 6, s: 4 }, { v: 10000, s: 4 }]);
+
+const wbOnlySkipped = buildCreditCardWorkbookData({
+    cards: [],
+    bills: [{ id: 's2', name: '範例銀行', amount: 0, date: '2026-12-01', status: 'skipped' }],
+    exportedAt: fixedDate
+});
+expectTrue('Excel 僅有 skipped 時顯示尚無帳單資料', wbOnlySkipped[3].rows.some((r) => r[0] === '（尚無帳單資料）'));
+
 if (failures > 0) {
     console.log(`\n共 ${failures} 項失敗`);
     if (typeof process !== 'undefined' && process.exit) process.exit(1);

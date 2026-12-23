@@ -193,14 +193,15 @@
             });
 
         const unpaidTotal = unpaidBills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
-        const historyTotal = historyBills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+        const paidBills = historyBills.filter((b) => b.status !== 'skipped');
+        const paidTotal = paidBills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+        const statBills = bills.filter((b) => b && b.status !== 'skipped');
 
         const yearStats = {};
         const bankStats = {};
         let grandTotal = 0;
 
-        bills.forEach((bill) => {
-            if (!bill) return;
+        statBills.forEach((bill) => {
             const amount = Number(bill.amount) || 0;
             grandTotal += amount;
 
@@ -232,14 +233,23 @@
             totalLimit,
             unpaidBills,
             historyBills,
+            paidBills,
+            statBills,
             unpaidTotal,
-            historyTotal,
+            paidTotal,
             yearStats,
             bankStats,
             grandTotal,
             sortedYears,
             sortedBanks
         };
+    };
+
+    const formatBillStatusLabel = (status) => {
+        if (status === 'unpaid') return '待繳';
+        if (status === 'paid') return '已繳';
+        if (status === 'skipped') return '略過';
+        return String(status || '');
     };
 
     /**
@@ -249,7 +259,6 @@
         const data = prepareExportData(options);
         const {
             cards,
-            bills,
             exportedAt,
             includeAddress,
             getCardAddress,
@@ -258,8 +267,10 @@
             totalLimit,
             unpaidBills,
             historyBills,
+            paidBills,
+            statBills,
             unpaidTotal,
-            historyTotal,
+            paidTotal,
             yearStats,
             bankStats,
             grandTotal,
@@ -274,7 +285,7 @@
         lines.push(`- 總卡片數：${cards.length} 張（跨 ${groups.length} 家銀行）`);
         lines.push(`- 總信用額度：${totalLimit > 0 ? `NT$ ${formatAmount(totalLimit)}` : '未設定'}`);
         lines.push(`- 待繳帳單：${unpaidBills.length} 筆，合計 NT$ ${formatAmount(unpaidTotal)}`);
-        lines.push(`- 歷史已繳帳單：${historyBills.length} 筆，合計 NT$ ${formatAmount(historyTotal)}`);
+        lines.push(`- 歷史已繳帳單：${paidBills.length} 筆，合計 NT$ ${formatAmount(paidTotal)}`);
         lines.push(`- 通訊地址：${includeAddress ? '已包含（明文）' : '已隱藏（保護隱私）'}`);
         lines.push('');
 
@@ -362,7 +373,7 @@
                 lines.push('| 銀行／卡片 | 金額 (NT$) | 繳款截止日 | 狀態 |');
                 lines.push('| --- | ---: | --- | --- |');
                 yearBills.forEach((bill) => {
-                    const statusLabel = bill.status === 'paid' ? '已繳' : escapeMdCell(bill.status);
+                    const statusLabel = escapeMdCell(formatBillStatusLabel(bill.status));
                     lines.push(`| ${escapeMdCell(bill.name)} | ${formatAmount(bill.amount)} | ${escapeMdCell(bill.date)} | ${statusLabel} |`);
                 });
                 lines.push('');
@@ -372,7 +383,7 @@
         // 消費統計
         lines.push('## 消費統計');
         lines.push('');
-        if (bills.length === 0) {
+        if (statBills.length === 0) {
             lines.push('（尚無帳單資料）');
             lines.push('');
         } else {
@@ -421,7 +432,6 @@
         const data = prepareExportData(options);
         const {
             cards,
-            bills,
             exportedAt,
             includeAddress,
             getCardAddress,
@@ -431,8 +441,10 @@
             totalLimit,
             unpaidBills,
             historyBills,
+            paidBills,
+            statBills,
             unpaidTotal,
-            historyTotal,
+            paidTotal,
             yearStats,
             bankStats,
             grandTotal,
@@ -449,8 +461,8 @@
             ['總信用額度 (NT$)', { v: totalLimit, s: 2 }],
             ['待繳帳單筆數', { v: unpaidBills.length, s: 2 }],
             ['待繳帳單合計 (NT$)', { v: unpaidTotal, s: 2 }],
-            ['歷史已繳筆數', { v: historyBills.length, s: 2 }],
-            ['歷史已繳合計 (NT$)', { v: historyTotal, s: 2 }],
+            ['歷史已繳筆數', { v: paidBills.length, s: 2 }],
+            ['歷史已繳合計 (NT$)', { v: paidTotal, s: 2 }],
             ['通訊地址狀態', includeAddress ? '已包含（明文）' : '已隱藏（保護隱私）']
         ];
 
@@ -492,9 +504,7 @@
         const appendBillRow = (bill) => {
             const rawName = bill.name ? String(bill.name) : '';
             const officialBank = (typeof getOfficialBankName === 'function' ? getOfficialBankName(rawName) : rawName) || '';
-            const statusLabel = bill.status === 'unpaid'
-                ? '待繳'
-                : (bill.status === 'paid' ? '已繳' : String(bill.status || ''));
+            const statusLabel = formatBillStatusLabel(bill.status);
             const sourceLabel = bill.source === 'billbot' ? '自動匯入' : '手動';
             billRows.push([
                 statusLabel,
@@ -535,8 +545,8 @@
                 { v: ratio, s: 3 }
             ]);
         });
-        // 避免 bills 為空時出現無意義空白
-        if (bills.length === 0) {
+        // 避免有效帳單為空時出現無意義空白
+        if (statBills.length === 0) {
             statsRows.push(['（尚無帳單資料）', { v: 0, s: 2 }, { v: 0, s: 2 }, { v: 0, s: 3 }]);
         }
 

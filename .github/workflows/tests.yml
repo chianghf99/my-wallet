@@ -52,6 +52,10 @@ jobs:
       - name: 帳單 PDF 解析規則
         run: node scripts/test-bill-parse.mjs
 
+      # 卡片管家一鍵匯出 Markdown：守住表格跳脫、排序、統計與預設隱藏通訊地址的行為。
+      - name: 卡片管家 Markdown 匯出
+        run: node scripts/test-card-export.mjs
+
       # 帳單機器人跑在使用者的 Mac 上，推播是它唯一的對外管道 ——
       # 「推播送不出去」這件事本身絕對不能安靜（實際踩過：Telegram 回 403，
       # 而 --telegram-test 照報成功）。這支不碰網路、不碰 Keychain，

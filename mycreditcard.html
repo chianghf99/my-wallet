@@ -338,6 +338,9 @@
                             <button @click="togglePrivacy" class="w-12 h-12 rounded-2xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-all" title="隱私模式">
                                 <i :class="isPrivacyOn ? 'fas fa-eye-slash' : 'fas fa-eye'"></i>
                             </button>
+                            <button @click="exportMarkdown" class="w-12 h-12 rounded-2xl bg-sky-500 hover:bg-sky-400 flex items-center justify-center shadow-lg shadow-sky-500/30 transition-all active:scale-95" title="匯出 Markdown (.md)">
+                                <i class="fas fa-file-alt"></i>
+                            </button>
                             <button @click="exportToExcel" class="w-12 h-12 rounded-2xl bg-emerald-500 flex items-center justify-center shadow-lg shadow-emerald-500/30 transition-all active:scale-95" title="匯出 Excel">
                                 <i class="fas fa-file-csv"></i>
                             </button>
@@ -720,11 +723,18 @@
                                             <button @click="exportBackup" class="px-4 py-2.5 bg-slate-800 dark:bg-white dark:text-slate-900 text-white font-bold text-xs rounded-xl hover:bg-slate-700 active:scale-95 transition-all flex items-center gap-1.5 shadow-sm">
                                                 <i class="fas fa-download text-[10px]"></i> 匯出備份檔案
                                             </button>
+                                            <button @click="exportMarkdown" class="px-4 py-2.5 bg-sky-500 text-white font-bold text-xs rounded-xl hover:bg-sky-600 active:scale-95 transition-all flex items-center gap-1.5 shadow-sm">
+                                                <i class="fas fa-file-alt text-[10px]"></i> 匯出 Markdown (.md)
+                                            </button>
                                             <label class="px-4 py-2.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl hover:bg-slate-300 dark:hover:bg-slate-600 active:scale-95 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer">
                                                 <i class="fas fa-upload text-[10px]"></i> 匯入還原檔案
                                                 <input type="file" @change="importBackup" accept=".json" class="hidden">
                                             </label>
                                         </div>
+                                        <label class="flex items-center gap-2 pt-1 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                                            <input type="checkbox" v-model="exportMdIncludeAddress" class="rounded border-slate-300 text-sky-500 focus:ring-sky-500">
+                                            <span>匯出 Markdown 時包含解密後的通訊地址（預設關閉以保護隱私）</span>
+                                        </label>
                                     </div>
                                     <!-- 雲端備份管理 -->
                                     <div class="p-5 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-3">
@@ -1090,6 +1100,7 @@
 
 <!-- 帳單解析規則：網頁與本機排程（scripts/billbot）共用同一份，見該檔檔頭 -->
 <script src="js/utils/bill-parse.js"></script>
+<script src="js/utils/card-export.js"></script>
 <script>
 const { createApp, ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } = Vue;
 
@@ -1151,6 +1162,7 @@ createApp({
         const analysisStart = ref(`${new Date().getFullYear()}-01-01`);
         const analysisEnd = ref(new Date().toISOString().split('T')[0]);
         const analysisBank = ref("all");
+        const exportMdIncludeAddress = ref(false);
         
         const navItems = [
             { id: 'dashboard', label: '待繳帳單', shortLabel: '待繳', icon: 'fas fa-wallet' },
@@ -1161,6 +1173,10 @@ createApp({
         ];
 
         const changelog = [
+            { version: 'v5.20.0', date: '2026-12-23', items: [
+                '新增：一鍵匯出 Markdown (.md) 備份。主頁頂部與「系統設定 → 資料備份與還原」皆已加入按鈕，可一次匯出依銀行分組的卡片清單、待繳與歷史帳單（依年份分組）、以及年度與銀行消費統計。',
+                '安全性：匯出 Markdown 時預設隱藏已加密的帳單通訊地址（亦絕不輸出密文），需要時可於系統設定勾選「匯出 Markdown 時包含解密後的通訊地址」。'
+            ] },
             { version: 'v5.19.0', date: '2026-12-03', items: [
                 '新增：本機指紋／生物辨識快速解鎖（WebAuthn，支援 Android 指紋、Mac Touch ID、iPhone Face ID、Windows Hello）。於「系統設定 → 安全鎖」啟用後，開啟網頁會自動喚起系統指紋／刷臉視窗（若行動瀏覽器要求手勢，點一下鎖定畫面的指紋按鈕即可），驗證通過 0.3 秒直達帳單頁。',
                 '架構：每台裝置獨立綁定、互不覆蓋 —— 有指紋的手機壓指紋，沒指紋或闔蓋外接螢幕的電腦照常敲 6 碼數字鍵盤；手指濕或按取消時隨時可退回按 6 碼 PIN。',
@@ -3353,6 +3369,31 @@ createApp({
             a.click();
         };
 
+        const exportMarkdown = () => {
+            const now = new Date();
+            const md = CardExport.buildCreditCardMarkdown({
+                cards: cards.value,
+                bills: bills.value,
+                groupedCards: groupedCards.value,
+                totalCardsLimit: totalCardsLimit.value,
+                exportedAt: now,
+                includeAddress: exportMdIncludeAddress.value,
+                getCardAddress,
+                getCardExpiry,
+                getOfficialBankName
+            });
+            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `mycreditcard_export_${CardExport.formatLocalDate(now)}.md`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('✅ 已匯出 Markdown 備份檔');
+        };
+
         // Charts
         let bChart, mChart;
         const renderCharts = () => {
@@ -3470,7 +3511,7 @@ createApp({
             loginGoogle, logout, triggerSync, pressKey, setPin, removePin, isPinSet, newPin, toggleTheme, togglePrivacy,
             submitBill, markAsPaid, editBill, deleteBill, startAddCard, editCard, saveCard, deleteCard, skipCardStatement, quickAddBillForCard,
             formatDate, getBillIcon, getBillStatusClass, getCardAutopay, getUrgencyBar, formatMonthLabel, setAnalysisPeriod, getBankGradientClass,
-            onFileChange, parsePDF, exportToExcel, decryptField, getPinKey, groupedCards, expandedBanks, expandedCards, totalCardsCount, totalCardsLimit,
+            onFileChange, parsePDF, exportToExcel, exportMarkdown, exportMdIncludeAddress, decryptField, getPinKey, groupedCards, expandedBanks, expandedCards, totalCardsCount, totalCardsLimit,
             commonBanksList, startAddBill, associatedCard, onBillNameInput, getCardOrgIcon, getBillCardInfo,
             exportBackup, importBackup, getOfficialBankName, getTicketBadgeClass, getTicketIcon, quickAddCardForBank,
             encryptionMode, showUnlockPassphrase, unlockPassphraseInput, pendingPassphraseKey, masterPassphrase, masterPassphraseConfirm,

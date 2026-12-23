@@ -11,7 +11,7 @@
 
 const KILL_SWITCH = false;
 
-const VERSION = 'v4';   // v4：新增獨立第 3 頁 mytwpay.html 與對應模組/圖示/manifest
+const VERSION = 'v5';   // v5：新增卡片管家 Markdown 匯出共用模組 card-export.js
 const SHELL_CACHE = `mywallet-shell-${VERSION}`;
 const CDN_CACHE = `mywallet-cdn-${VERSION}`;
 
@@ -29,6 +29,7 @@ const SHELL_ASSETS = [
     './js/utils/valuation.js',
     './js/utils/futures.js',
     './js/utils/bill-parse.js',
+    './js/utils/card-export.js',
     './js/utils/twpay.js',
     './js/firebase-config.js',
     // Tailwind 自己放一份。放進 shell 才真的能離線 —— 它原本走 CDN，

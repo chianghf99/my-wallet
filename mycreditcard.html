@@ -92,6 +92,8 @@
         integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"
         integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://unpkg.com/qrcode-generator@1.4.4/qrcode.js"
+        integrity="sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
 
     <!-- Firebase v9 Compat -->
@@ -389,6 +391,55 @@
                             </div>
                         </div>
 
+                        <!-- Autopay Transfer Groups (Taiwan Pay) -->
+                        <div v-if="autopayTransferGroups.length > 0" class="p-5 rounded-3xl bg-emerald-50/80 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 space-y-3 mx-2">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+                                    <i class="fas fa-qrcode text-emerald-500 text-lg"></i>
+                                    <span class="font-black text-base">待補扣款帳戶總覽（台灣Pay 轉帳）</span>
+                                </div>
+                                <a href="./mytwpay.html" target="_blank" rel="noopener"
+                                   class="px-3 py-1 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 text-xs font-bold hover:bg-emerald-100/70 transition-colors">
+                                    <i class="fas fa-bookmark mr-1"></i>管理收款帳號
+                                </a>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div v-for="group in autopayTransferGroups" :key="group.groupKey"
+                                     class="flex items-center justify-between gap-3 p-4 rounded-2xl bg-white/80 dark:bg-slate-900/60 border border-emerald-200/60 dark:border-emerald-900/40">
+                                    <div class="min-w-0 flex-1">
+                                        <div class="flex items-center gap-2 flex-wrap">
+                                            <span class="font-black text-sm text-slate-800 dark:text-slate-100 truncate">
+                                                {{ group.bankCode ? group.bankCode + ' ' : '' }}{{ group.label }}
+                                            </span>
+                                            <span v-if="group.bills.length > 1"
+                                                  class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black shrink-0">
+                                                {{ group.bills.length }} 筆合併
+                                            </span>
+                                        </div>
+                                        <div class="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                            {{ group.bills.map(b => b.name).join('、') }}
+                                            <span v-if="group.autopayLast5" class="ml-1 font-mono opacity-80">(末五碼 {{ group.autopayLast5 }})</span>
+                                        </div>
+                                        <div class="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1">
+                                            ${{ maskAmount(group.totalAmount) }}
+                                            <span v-if="group.earliestDueDate" class="text-[11px] font-bold text-slate-400 ml-2">最早 {{ formatDate(group.earliestDueDate) }}</span>
+                                        </div>
+                                    </div>
+                                    <div class="shrink-0">
+                                        <button v-if="group.account" @click="openTwpayForGroup(group)"
+                                                class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-sm active:scale-95 transition-all flex items-center gap-1.5">
+                                            <i class="fas fa-qrcode"></i>掃碼轉帳
+                                        </button>
+                                        <a v-else :href="buildTwpaySetupUrl({ mode: 'transfer', bankCode: group.bankCode, bankName: group.bankName, amount: group.totalAmount, memo: group.defaultMemo, autopayLast5: group.autopayLast5, label: group.label })"
+                                           target="_blank" rel="noopener"
+                                           class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black shadow-sm active:scale-95 transition-all flex items-center gap-1.5">
+                                            <i class="fas fa-plus"></i>設定扣款帳號
+                                        </a>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
                         <div v-if="unpaidBills.length === 0" class="glass rounded-3xl p-12 text-center border-dashed border-2">
                             <div class="w-20 h-20 bg-indigo-50 dark:bg-indigo-900/20 rounded-full flex items-center justify-center mx-auto mb-4">
                                 <i class="fas fa-check-circle text-indigo-500 text-3xl"></i>
@@ -427,10 +478,15 @@
                                             </div>
                                         </div>
                                     </div>
-                                    <div class="mt-4 pt-4 border-t border-slate-100 dark:border-slate-700 flex justify-between items-center">
-                                        <button @click="markAsPaid(bill.id)" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 transition-all active:scale-95">
-                                            <i class="fas fa-check"></i>標記已繳
-                                        </button>
+                                    <div class="mt-4 pt-4 border-t border-slate-100 dark:border-slate-700 flex flex-wrap justify-between items-center gap-2">
+                                        <div class="flex flex-wrap gap-2">
+                                            <button @click="markAsPaid(bill.id)" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100 transition-all active:scale-95">
+                                                <i class="fas fa-check"></i>標記已繳
+                                            </button>
+                                            <button v-if="Number(bill.amount) > 0" @click="openTwpayForBill(bill)" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-900/25 text-xs font-black text-teal-600 dark:text-teal-400 hover:bg-teal-100 dark:hover:bg-teal-900/40 transition-all active:scale-95">
+                                                <i class="fas fa-qrcode"></i>台灣Pay
+                                            </button>
+                                        </div>
                                         <div class="flex gap-2">
                                             <button @click="editBill(bill)" class="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-xs font-black text-indigo-500 hover:bg-indigo-100 transition-all active:scale-95">修改</button>
                                             <button @click="deleteBill(bill.id)" class="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-900/20 text-xs font-black text-rose-500 hover:bg-rose-100 transition-all active:scale-95">刪除</button>
@@ -1141,6 +1197,154 @@
             </div>
         </div>
     </div>
+
+    <!-- Taiwan Pay QR Modal -->
+    <div v-if="showTwpayModal" class="fixed inset-0 z-[1100] flex items-center justify-center px-4 py-6">
+        <div class="absolute inset-0 bg-slate-900/65 backdrop-blur-sm" @click="closeTwpayModal"></div>
+        <div class="glass bg-white/95 dark:bg-slate-900/95 w-full max-w-lg rounded-[2rem] p-6 relative z-10 max-h-[92vh] flex flex-col shadow-2xl border border-slate-200/80 dark:border-slate-700/80">
+            <div class="flex items-start justify-between gap-3 mb-4">
+                <div class="min-w-0">
+                    <div class="text-[11px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                        <i class="fas fa-qrcode"></i>
+                        <span>{{ twpaySelectedAccount?.type === 'fee' ? 'TWQR 帳單繳費 (03)' : 'TWQR 跨行轉帳 (02)' }}</span>
+                    </div>
+                    <h3 class="text-xl font-black text-slate-800 dark:text-white truncate mt-0.5">{{ twpayModal.title }}</h3>
+                    <p v-if="twpayModal.subtitle" class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{{ twpayModal.subtitle }}</p>
+                </div>
+                <button @click="closeTwpayModal" class="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+
+            <div class="flex-1 overflow-y-auto space-y-4 pr-1">
+                <!-- 合併明細清單 -->
+                <div v-if="twpayModal.bills.length > 1" class="p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 space-y-1.5">
+                    <div class="text-[11px] font-black text-slate-500 dark:text-slate-400">合併帳單明細（{{ twpayModal.bills.length }} 筆）</div>
+                    <div v-for="b in twpayModal.bills" :key="b.id" class="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
+                        <span class="truncate">{{ b.name }} ({{ formatDate(b.date) }})</span>
+                        <span class="font-mono shrink-0 ml-2">${{ maskAmount(Math.round(Number(b.amount))) }}</span>
+                    </div>
+                </div>
+
+                <!-- 候選帳號 Pills -->
+                <div v-if="twpayModal.candidates.length > 1" class="space-y-1.5">
+                    <div class="text-[11px] font-bold text-slate-400">切換配對帳號</div>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button v-for="c in twpayModal.candidates" :key="c.account.id"
+                                @click="twpayModal.selectedAccountId = c.account.id"
+                                class="px-3 py-1.5 rounded-xl text-xs font-bold border transition-all"
+                                :class="twpayModal.selectedAccountId === c.account.id
+                                    ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
+                                    : 'bg-slate-100/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'">
+                            <span class="mr-1 opacity-80">{{ c.account.type === 'fee' ? '[繳]' : '[轉]' }}</span>
+                            {{ c.account.label || c.account.bankCode }}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 選擇其他常用帳號下拉 -->
+                <div v-if="twpayAccounts.length > 0">
+                    <label class="block text-[11px] font-bold text-slate-400 mb-1">目標收款／繳費帳號</label>
+                    <select v-model="twpayModal.selectedAccountId" class="w-full glass px-3.5 py-2.5 rounded-xl text-xs font-bold outline-none dark:text-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <option value="">-- 請選擇常用帳號 --</option>
+                        <option v-for="opt in twpayAllAccountOptions" :key="opt.id" :value="opt.id">
+                            {{ opt.display }}
+                        </option>
+                    </select>
+                </div>
+
+                <!-- 未配對提示 -->
+                <div v-if="!twpaySelectedAccount" class="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-center space-y-3">
+                    <i class="fas fa-circle-info text-amber-500 text-2xl"></i>
+                    <div class="text-sm font-bold text-amber-900 dark:text-amber-200">
+                        尚未在台灣Pay 設定對應的{{ twpayModal.autopayLast5 ? `扣款帳號（末五碼 ${twpayModal.autopayLast5}）` : '收款帳號' }}
+                    </div>
+                    <p class="text-xs text-amber-800/80 dark:text-amber-300/80 leading-relaxed">
+                        點下方按鈕前往台灣Pay 頁面，系統會自動預填銀行與金額，只需輸入一次帳號並「存為常用」，之後就能在此原地一鍵掃碼！
+                    </p>
+                    <a :href="twpaySetupUrl" target="_blank" rel="noopener"
+                       class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black shadow-sm transition-colors">
+                        <i class="fas fa-plus"></i>前往台灣Pay 新增此扣款帳號
+                    </a>
+                </div>
+
+                <!-- 已選帳號：QR 與表單微調 -->
+                <template v-else>
+                    <!-- 帳號資訊 + 遮罩切換 -->
+                    <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 text-xs">
+                        <div class="min-w-0">
+                            <span class="font-bold text-slate-500 dark:text-slate-400 mr-2">{{ twpaySelectedAccount.bankCode }} {{ twpayMod ? twpayMod.findBankName(twpaySelectedAccount.bankCode) : '' }}</span>
+                            <span class="font-mono font-black text-slate-800 dark:text-slate-100 break-all">{{ twpayFormattedAccount }}</span>
+                        </div>
+                        <button @click="twpayModal.maskLast5 = !twpayModal.maskLast5"
+                                class="w-8 h-8 rounded-lg bg-white/80 dark:bg-slate-900/60 text-slate-500 hover:text-emerald-500 shrink-0 flex items-center justify-center"
+                                :title="twpayModal.maskLast5 ? '顯示完整帳號' : '切換為末五碼遮罩'">
+                            <i :class="twpayModal.maskLast5 ? 'fas fa-eye-slash' : 'fas fa-eye'"></i>
+                        </button>
+                    </div>
+
+                    <!-- 金額與備註微調 -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">轉帳／繳費金額 (NT$)</label>
+                            <input type="number" v-model="twpayModal.amount" min="1" max="9999999" inputmode="numeric"
+                                   class="w-full glass px-3.5 py-2 rounded-xl text-sm font-mono font-bold outline-none dark:text-white border border-slate-200 dark:border-slate-700 focus:border-emerald-500">
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1">
+                                <label class="text-[11px] font-bold text-slate-400">備註</label>
+                                <span class="text-[10px] text-slate-400">{{ (twpayModal.memo || '').length }}/19</span>
+                            </div>
+                            <input type="text" v-model="twpayModal.memo" maxlength="19"
+                                   class="w-full glass px-3.5 py-2 rounded-xl text-sm outline-none dark:text-white border border-slate-200 dark:border-slate-700 focus:border-emerald-500">
+                        </div>
+                    </div>
+
+                    <!-- 限額 / 手續費提醒 -->
+                    <div v-if="twpaySelectedAccount.type === 'transfer' && Number(twpayModal.amount) > 50000"
+                         class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                        <i class="fas fa-triangle-exclamation mt-0.5 shrink-0"></i>
+                        <span>金額超過 50,000 元，部分網銀非約定轉帳單筆限額較低；可直接修改上方金額分多筆掃碼。</span>
+                    </div>
+                    <div v-if="twpaySelectedAccount.type === 'fee' && twpayModal.feeNote"
+                         class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                        <i class="fas fa-circle-info mt-0.5 shrink-0"></i>
+                        <span>手續費參考：{{ twpayModal.feeNote }}</span>
+                    </div>
+
+                    <!-- QR Code 畫布 -->
+                    <div class="flex flex-col items-center justify-center pt-1">
+                        <div v-if="twpayModal.error" class="w-full p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-bold text-center">
+                            <i class="fas fa-exclamation-triangle mr-1.5"></i>{{ twpayModal.error }}
+                        </div>
+                        <div v-show="!twpayModal.error" class="bg-white p-3 rounded-2xl shadow-md border border-slate-200">
+                            <canvas ref="twpayQrCanvas" class="w-[232px] h-[232px] block"></canvas>
+                        </div>
+                        <p v-if="!twpayModal.error" class="text-[11px] text-slate-400 mt-2 text-center">
+                            開啟彰銀等支援台灣Pay 的網銀 App 掃碼，金額與帳號將自動帶入
+                        </p>
+                    </div>
+                </template>
+            </div>
+
+            <!-- 操作按鈕列 -->
+            <div class="pt-4 mt-4 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap gap-2">
+                <button v-if="twpaySelectedAccount && !twpayModal.error" @click="saveTwpayQrImage"
+                        class="flex-1 min-w-[130px] py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-black transition-colors flex items-center justify-center gap-1.5">
+                    <i class="fas fa-download"></i>存 QR 圖（相簿掃碼）
+                </button>
+                <a :href="twpaySetupUrl" target="_blank" rel="noopener"
+                   class="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold transition-colors flex items-center justify-center gap-1.5">
+                    <i class="fas fa-arrow-up-right-from-square"></i>完整版
+                </a>
+                <button v-if="twpayModal.bills.length > 0" @click="markTwpayModalBillsPaid"
+                        class="flex-1 min-w-[140px] py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-sm active:scale-95 transition-all flex items-center justify-center gap-1.5">
+                    <i class="fas fa-check-circle"></i>
+                    {{ twpayModal.bills.length > 1 ? `全部標記已繳（${twpayModal.bills.length} 筆）` : '完成並標記已繳' }}
+                </button>
+            </div>
+        </div>
+    </div>
 </div>
 
 <!-- 帳單解析規則：網頁與本機排程（scripts/billbot）共用同一份，見該檔檔頭 -->
@@ -1221,6 +1425,11 @@ createApp({
         ];
 
         const changelog = [
+            { version: 'v5.23.0', date: '2026-12-25', items: [
+                '新增：與「台灣Pay 收付產生器」雙向打通。待繳帳單卡片操作列新增「台灣Pay」按鈕，原地彈出 TWQR 02 轉帳／03 繳費 QR Code，掃碼自動帶入金額與備註，亦支援存 QR 圖供手機網銀相簿掃碼與「完成並標記已繳」。',
+                '新增：Dashboard「待補扣款帳戶總覽（台灣Pay 轉帳）」區塊。自動依自動扣款戶／綁定銀行將多筆待繳帳單合併加總，特別適配薪轉戶（如彰銀）一次轉補多張信用卡扣款帳戶。',
+                '安全性：動態載入共用 js/utils/twpay.js 與鎖定 SRI 的 qrcode-generator@1.4.4；對 twpay/data 採純唯讀存取，跳轉 #pay=... 深度連結僅含白名單非敏資訊，絕不帶完整帳號或卡號。'
+            ] },
             { version: 'v5.22.0', date: '2026-12-23', items: [
                 '修正：匯入離線 JSON 備份重載後，不再被雲端自動下載覆蓋還原結果，並同步推進對齊時間避免後續手動上傳把舊雲端帳單救回。',
                 '修正：本機資料解析異常時（loadLocal）不再中斷安全鎖與雲端同步初始化。',
@@ -1646,6 +1855,7 @@ createApp({
                     } else {
                         triggerSync('download', true);
                     }
+                    loadCloudTwpay(u.uid);
                 }
             });
         };
@@ -3581,6 +3791,341 @@ createApp({
             showToast('✅ 已匯出 Markdown 備份檔');
         };
 
+        // --- 台灣Pay 雙向整合（純唯讀 twpay/data，絕不覆寫） ---
+        const TWPAY_ACCOUNTS_KEY = 'mywallet_twpay_accounts_v1';
+        const TWPAY_TEMPLATES_KEY = 'mywallet_twpay_templates_v1';
+        const twpayMod = ref(null);
+        const twpayAccounts = ref([]);
+        const twpayTemplates = ref([]);
+        const showTwpayModal = ref(false);
+        const twpayQrCanvas = ref(null);
+        const twpayModal = reactive({
+            title: '',
+            subtitle: '',
+            bills: [],
+            candidates: [],
+            selectedAccountId: '',
+            amount: '',
+            memo: '',
+            maskLast5: true,
+            error: '',
+            payload: '',
+            feeNote: '',
+            billBankCode: '',
+            autopayLast5: '',
+        });
+
+        const safeLoadTwpayList = (key) => {
+            try {
+                const raw = localStorage.getItem(key);
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed : [];
+            } catch {
+                return [];
+            }
+        };
+
+        const ensureTwpayLoaded = async () => {
+            if (twpayMod.value) return twpayMod.value;
+            try {
+                const mod = await import('./js/utils/twpay.js');
+                twpayMod.value = mod;
+                return mod;
+            } catch (e) {
+                console.warn('[card] 載入 twpay.js 失敗', e);
+                return null;
+            }
+        };
+
+        const loadLocalTwpay = () => {
+            twpayAccounts.value = safeLoadTwpayList(TWPAY_ACCOUNTS_KEY);
+            twpayTemplates.value = safeLoadTwpayList(TWPAY_TEMPLATES_KEY);
+        };
+
+        const loadCloudTwpay = async (uid) => {
+            if (!uid || !db) return;
+            try {
+                const snap = await db.collection('users').doc(uid).collection('twpay').doc('data').get();
+                if (!snap.exists) return;
+                const d = snap.data() || {};
+                const localAcc = safeLoadTwpayList(TWPAY_ACCOUNTS_KEY);
+                const localTpl = safeLoadTwpayList(TWPAY_TEMPLATES_KEY);
+                if (twpayMod.value) {
+                    twpayAccounts.value = twpayMod.value.mergeTwpayItemsById(localAcc, d.accounts || []);
+                    twpayTemplates.value = twpayMod.value.mergeTwpayItemsById(localTpl, d.customTemplates || []);
+                } else {
+                    twpayAccounts.value = Array.isArray(d.accounts) ? d.accounts : localAcc;
+                    twpayTemplates.value = Array.isArray(d.customTemplates) ? d.customTemplates : localTpl;
+                }
+            } catch (e) {
+                console.warn('[card] 讀取台灣Pay 雲端常用帳號失敗', e);
+            }
+        };
+
+        const refreshTwpayData = () => {
+            loadLocalTwpay();
+            if (user.value) loadCloudTwpay(user.value.uid);
+        };
+
+        const handleTwpayStorageEvent = (e) => {
+            if (!e.key || e.key === TWPAY_ACCOUNTS_KEY || e.key === TWPAY_TEMPLATES_KEY) {
+                loadLocalTwpay();
+            }
+        };
+
+        const handleTwpayVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                refreshTwpayData();
+            }
+        };
+
+        const autopayTransferGroups = computed(() => {
+            if (!twpayMod.value) return [];
+            return twpayMod.value.groupUnpaidBillsByAutopay({
+                unpaidBills: unpaidBills.value,
+                cards: cards.value,
+                savedAccounts: twpayAccounts.value,
+            });
+        });
+
+        const twpaySelectedAccount = computed(() => {
+            if (!twpayModal.selectedAccountId) return null;
+            return twpayAccounts.value.find((a) => a.id === twpayModal.selectedAccountId) || null;
+        });
+
+        const twpayFormattedAccount = computed(() => {
+            const acc = twpaySelectedAccount.value;
+            if (!acc || !twpayMod.value) return '';
+            if (acc.type === 'fee') {
+                const raw = String(acc.account || '');
+                if (twpayModal.maskLast5 && raw.length > 5) {
+                    return `•••${raw.slice(-5)}`;
+                }
+                return raw;
+            }
+            return twpayMod.value.formatAccountDisplay(acc.account, twpayModal.maskLast5 ? 'last5' : 'full');
+        });
+
+        const twpayAllAccountOptions = computed(() => {
+            const mod = twpayMod.value;
+            return twpayAccounts.value.map((a) => {
+                const prefix = a.type === 'fee' ? '[繳]' : '[轉]';
+                const bankName = mod ? mod.findBankName(a.bankCode) : '';
+                const digits = String(a.account || '').replace(/\D/g, '');
+                const tail = digits.length > 5 ? `***${digits.slice(-5)}` : String(a.account || '');
+                return {
+                    id: a.id,
+                    display: `${prefix} ${a.label || bankName || a.bankCode} (${a.bankCode} ${tail})`,
+                };
+            });
+        });
+
+        const buildTwpaySetupUrl = (params = {}) => {
+            if (!twpayMod.value) return './mytwpay.html';
+            return `./mytwpay.html${twpayMod.value.buildHashPayParams(params)}`;
+        };
+
+        const twpaySetupUrl = computed(() => {
+            const acc = twpaySelectedAccount.value;
+            const mod = twpayMod.value;
+            if (!mod) return './mytwpay.html';
+            const bankCode = acc?.bankCode || twpayModal.billBankCode || '';
+            const hash = mod.buildHashPayParams({
+                mode: acc?.type === 'fee' ? 'fee' : 'transfer',
+                bankCode,
+                bankName: bankCode ? mod.findBankName(bankCode) : twpayModal.title,
+                amount: twpayModal.amount,
+                memo: twpayModal.memo,
+                autopayLast5: twpayModal.autopayLast5,
+                label: twpayModal.title,
+            });
+            return `./mytwpay.html${hash}`;
+        });
+
+        const renderTwpayModalQr = async () => {
+            twpayModal.error = '';
+            twpayModal.payload = '';
+            twpayModal.feeNote = '';
+            const acc = twpaySelectedAccount.value;
+            const mod = twpayMod.value;
+            if (!showTwpayModal.value || !acc || !mod) return;
+
+            try {
+                let res;
+                if (acc.type === 'fee') {
+                    const allTpls = [...twpayTemplates.value, ...mod.BUILTIN_FEE_TEMPLATES];
+                    const tpl =
+                        allTpls.find((t) => t.id === acc.templateId) ||
+                        allTpls.find((t) => acc.feeCode && t.feeCode === acc.feeCode);
+                    if (!tpl) throw new Error('找不到此繳費帳號對應的帳單模板，請前往完整版重新設定');
+                    twpayModal.feeNote = tpl.feeNote || '';
+                    res = mod.buildFeePayload({
+                        template: tpl,
+                        accountNo: acc.account,
+                        amount: twpayModal.amount,
+                        memo: twpayModal.memo,
+                    });
+                } else {
+                    res = mod.buildTransferPayload({
+                        bankCode: acc.bankCode,
+                        account: acc.account,
+                        amount: twpayModal.amount,
+                        memo: twpayModal.memo,
+                    });
+                }
+                twpayModal.payload = res.payload;
+
+                await nextTick();
+                const canvas = twpayQrCanvas.value;
+                if (!canvas || typeof window.qrcode !== 'function') {
+                    throw new Error('QR 繪圖引擎尚未就緒，請稍後重試');
+                }
+                window.qrcode.stringToBytes = window.qrcode.stringToBytesFuncs['UTF-8'];
+                const qr = window.qrcode(0, 'M');
+                qr.addData(res.payload);
+                qr.make();
+
+                const size = 512;
+                const margin = 40;
+                const drawSize = size - margin * 2;
+                canvas.width = size;
+                canvas.height = size;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, size, size);
+                const count = qr.getModuleCount();
+                const cell = drawSize / count;
+                ctx.fillStyle = '#0f172a';
+                for (let r = 0; r < count; r++) {
+                    for (let c = 0; c < count; c++) {
+                        if (qr.isDark(r, c)) {
+                            const rx = Math.floor(margin + c * cell);
+                            const ry = Math.floor(margin + r * cell);
+                            const rw = Math.ceil(margin + (c + 1) * cell) - rx;
+                            const rh = Math.ceil(margin + (r + 1) * cell) - ry;
+                            ctx.fillRect(rx, ry, rw, rh);
+                        }
+                    }
+                }
+            } catch (e) {
+                twpayModal.error = e.message || 'QR 產生失敗';
+            }
+        };
+
+        const openTwpayForBill = async (bill) => {
+            const mod = await ensureTwpayLoaded();
+            if (!mod || !bill) {
+                showToast('台灣Pay 模組載入失敗，請重新整理後再試');
+                return;
+            }
+            const amt = Math.round(Number(bill.amount));
+            if (!Number.isFinite(amt) || amt <= 0) {
+                showToast('此帳單金額需大於 0 才能產生 QR');
+                return;
+            }
+            const info = mod.matchAccountsForBill({
+                bill,
+                cards: cards.value,
+                savedAccounts: twpayAccounts.value,
+            });
+            twpayModal.title = bill.name;
+            twpayModal.subtitle = bill.date && bill.date !== '未知日期' ? `繳款截止日：${bill.date}` : '';
+            twpayModal.bills = [bill];
+            twpayModal.candidates = info.matches;
+            twpayModal.selectedAccountId = info.matches[0]?.account?.id || '';
+            twpayModal.amount = String(amt);
+            twpayModal.memo = mod.buildBillPayMemo(bill.name, bill.date);
+            twpayModal.maskLast5 = true;
+            twpayModal.billBankCode = info.billBankCode || '';
+            twpayModal.autopayLast5 = info.autopayLast5List[0] || '';
+            twpayModal.error = '';
+            twpayModal.feeNote = '';
+            showTwpayModal.value = true;
+            renderTwpayModalQr();
+        };
+
+        const openTwpayForGroup = async (group) => {
+            const mod = await ensureTwpayLoaded();
+            if (!mod || !group) {
+                showToast('台灣Pay 模組載入失敗，請重新整理後再試');
+                return;
+            }
+            const transferCandidates = twpayAccounts.value
+                .filter((a) => a && a.type === 'transfer')
+                .map((a) => ({
+                    account: a,
+                    priority: group.account && a.id === group.account.id ? 0 : 1,
+                    matchReason: group.account && a.id === group.account.id ? '此扣款戶' : '其他轉帳戶',
+                }))
+                .sort((a, b) => a.priority - b.priority);
+
+            twpayModal.title = `${group.bankCode ? group.bankCode + ' ' : ''}${group.label}`;
+            twpayModal.subtitle = `${group.bills.length} 筆待繳帳單合併補款${group.autopayLast5 ? `（末五碼 ${group.autopayLast5}）` : ''}`;
+            twpayModal.bills = group.bills;
+            twpayModal.candidates = transferCandidates;
+            twpayModal.selectedAccountId = group.account?.id || '';
+            twpayModal.amount = String(group.totalAmount);
+            twpayModal.memo = group.defaultMemo;
+            twpayModal.maskLast5 = true;
+            twpayModal.billBankCode = group.bankCode || '';
+            twpayModal.autopayLast5 = group.autopayLast5 || '';
+            twpayModal.error = '';
+            twpayModal.feeNote = '';
+            showTwpayModal.value = true;
+            renderTwpayModalQr();
+        };
+
+        const closeTwpayModal = () => {
+            showTwpayModal.value = false;
+        };
+
+        const saveTwpayQrImage = async () => {
+            const canvas = twpayQrCanvas.value;
+            if (!canvas || twpayModal.error) return;
+            try {
+                const blob = await new Promise((resolve, reject) => {
+                    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 輸出失敗'))), 'image/png');
+                });
+                const safeTag = String(twpayModal.billBankCode || 'twpay').replace(/[^\w]/g, '');
+                const filename = `TWPay-${safeTag}-${twpayModal.amount || 'bill'}.png`;
+                const file = new File([blob], filename, { type: 'image/png' });
+                if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                    await navigator.share({ title: twpayModal.title || '台灣Pay QR Code', files: [file] });
+                    return;
+                }
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast('✅ 已儲存 QR 圖，可於網銀 App 從相簿掃碼');
+            } catch (e) {
+                if (e?.name !== 'AbortError') {
+                    showToast('儲存圖片失敗，請長按或截圖 QR Code');
+                }
+            }
+        };
+
+        const markTwpayModalBillsPaid = () => {
+            const ids = new Set(twpayModal.bills.map((b) => b.id));
+            if (ids.size === 0) return;
+            let changed = 0;
+            bills.value.forEach((b) => {
+                if (ids.has(b.id) && b.status !== 'paid') {
+                    b.status = 'paid';
+                    changed++;
+                }
+            });
+            showTwpayModal.value = false;
+            if (changed > 0) {
+                saveLocal();
+                if (user.value) triggerSync('upload', true);
+                showToast(`✅ 已標記 ${changed} 筆帳單為已繳`);
+            }
+        };
+
         // Charts
         let bChart, mChart;
         const renderCharts = () => {
@@ -3669,7 +4214,8 @@ createApp({
                 return;
             }
             if (e.key === 'Escape') {
-                if (showAddModal.value) closeAddModal();
+                if (showTwpayModal.value) closeTwpayModal();
+                else if (showAddModal.value) closeAddModal();
                 else if (showCardEditor.value) showCardEditor.value = false;
                 else if (showChangelog.value) showChangelog.value = false;
                 else if (showMobileMenu.value) showMobileMenu.value = false;
@@ -3681,7 +4227,13 @@ createApp({
             loadLocal();
             checkLock();
             initFirebase();
+            loadLocalTwpay();
+            ensureTwpayLoaded().then(() => {
+                if (user.value) loadCloudTwpay(user.value.uid);
+            });
             window.addEventListener('keydown', handleGlobalKeydown);
+            window.addEventListener('storage', handleTwpayStorageEvent);
+            document.addEventListener('visibilitychange', handleTwpayVisibilityChange);
             // 若這台裝置已啟用生物辨識，開頁自動嘗試喚起系統指紋／刷臉視窗；
             // 若行動瀏覽器要求使用者手勢（User Gesture）而攔截，會安靜退回等待點擊畫面的指紋按鈕或按 PIN。
             if (isLocked.value && isBiometricEnabled.value && isBiometricSupported.value) {
@@ -3691,6 +4243,8 @@ createApp({
 
         onUnmounted(() => {
             window.removeEventListener('keydown', handleGlobalKeydown);
+            window.removeEventListener('storage', handleTwpayStorageEvent);
+            document.removeEventListener('visibilitychange', handleTwpayVisibilityChange);
         });
 
         watch(activePage, (p) => {
@@ -3709,6 +4263,13 @@ createApp({
                 nextTick(() => renderCharts());
             }
         }, { deep: true });
+
+        watch(
+            [() => twpayModal.selectedAccountId, () => twpayModal.amount, () => twpayModal.memo, showTwpayModal],
+            () => {
+                if (showTwpayModal.value) renderTwpayModalQr();
+            }
+        );
 
         // ↓ 已搬到 js/utils/bill-parse.js，與 scripts/billbot 的排程共用同一份規則。
         const getBankKeyword = BillParse.getBankKeyword;
@@ -3752,7 +4313,10 @@ createApp({
             exportBackup, importBackup, getOfficialBankName, getTicketBadgeClass, getTicketIcon, quickAddCardForBank,
             encryptionMode, showUnlockPassphrase, unlockPassphraseInput, pendingPassphraseKey, masterPassphrase, masterPassphraseConfirm,
             setupPassphrase, unlockWithPassphrase, getCardAddress, toggleCardFlip, maskAmount, getCardExpiry,
-            isBiometricSupported, isBiometricEnabled, bioBusy, enableBiometric, disableBiometric, unlockWithBiometric
+            isBiometricSupported, isBiometricEnabled, bioBusy, enableBiometric, disableBiometric, unlockWithBiometric,
+            twpayMod, twpayAccounts, showTwpayModal, twpayQrCanvas, twpayModal,
+            autopayTransferGroups, twpaySelectedAccount, twpayFormattedAccount, twpayAllAccountOptions, twpaySetupUrl,
+            buildTwpaySetupUrl, openTwpayForBill, openTwpayForGroup, closeTwpayModal, saveTwpayQrImage, markTwpayModalBillsPaid
         };
     }
 }).mount('#app');

@@ -11,7 +11,7 @@
 
 const KILL_SWITCH = false;
 
-const VERSION = 'v5';   // v5：新增卡片管家 Markdown 匯出共用模組 card-export.js
+const VERSION = 'v6';   // v6：卡片管家與台灣Pay 雙向整合
 const SHELL_CACHE = `mywallet-shell-${VERSION}`;
 const CDN_CACHE = `mywallet-cdn-${VERSION}`;
 

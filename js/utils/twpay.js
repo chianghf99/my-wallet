@@ -894,3 +894,371 @@ export function parseLegacyAccountsTxt(txt) {
     });
     return result;
 }
+
+// --- 信用卡帳單 ↔ 台灣Pay 雙向打通用純函式 ---
+
+export const CREDIT_CARD_BANK_OPTIONS = [
+    { code: '012', name: '台北富邦' },
+    { code: '808', name: '玉山銀行' },
+    { code: '822', name: '中國信託' },
+    { code: '812', name: '台新銀行' },
+    { code: '810', name: '星展銀行' },
+    { code: '013', name: '國泰世華' },
+    { code: '009', name: '彰化銀行' },
+    { code: '807', name: '永豐銀行' },
+    { code: '803', name: '聯邦銀行' },
+    { code: '008', name: '華南銀行' },
+    { code: '007', name: '第一銀行' },
+    { code: '006', name: '合作金庫' },
+    { code: '017', name: '兆豐銀行' },
+    { code: '103', name: '新光銀行' },
+    { code: '805', name: '遠東商銀' },
+    { code: '806', name: '元大銀行' },
+    { code: '809', name: '凱基銀行' },
+    { code: '011', name: '上海商銀' },
+    { code: '052', name: '渣打銀行' },
+    { code: '081', name: '滙豐銀行' },
+    { code: '826', name: '樂天銀行' },
+    { code: '823', name: '將來銀行' },
+    { code: '824', name: '連線銀行 (LINE Bank)' },
+    { code: '700', name: '中華郵政' },
+    { code: '005', name: '土地銀行' },
+    { code: '050', name: '台灣企銀' },
+    { code: '048', name: '王道銀行' },
+    { code: '108', name: '陽信銀行' },
+    { code: '016', name: '高雄銀行' },
+    { code: '053', name: '台中銀行' },
+    { code: '021', name: '花旗銀行' },
+    { code: '004', name: '臺灣銀行' },
+];
+
+// 注意順序：含「台灣／臺灣」前綴的特定銀行必須排在通用「台灣／台銀」(004) 之前，
+// 避免「臺灣新光商業銀行」「台灣土地銀行」「台灣中小企業銀行」等被誤判成 004。
+const BANK_NAME_KEYWORD_RULES = [
+    { code: '012', keywords: ['台北富邦', '富邦', 'fubon'] },
+    { code: '808', keywords: ['玉山', 'esun'] },
+    { code: '822', keywords: ['中國信託', '中信', 'ctbc'] },
+    { code: '812', keywords: ['台新', 'tsb', 'taishin'] },
+    { code: '810', keywords: ['星展', 'dbs', 'cbgcc'] },
+    { code: '013', keywords: ['國泰世華', '國泰', 'cathay'] },
+    { code: '009', keywords: ['彰化', '彰銀', 'chb'] },
+    { code: '807', keywords: ['永豐', 'sinopac'] },
+    { code: '803', keywords: ['聯邦', 'ubot'] },
+    { code: '008', keywords: ['華南', 'hncb'] },
+    { code: '007', keywords: ['第一銀行', '第一', '一銀'] },
+    { code: '006', keywords: ['合作金庫', '合庫'] },
+    { code: '017', keywords: ['兆豐', 'mega'] },
+    { code: '103', keywords: ['新光', 'skbank'] },
+    { code: '805', keywords: ['遠東', 'feib'] },
+    { code: '806', keywords: ['元大', 'yuanta'] },
+    { code: '809', keywords: ['凱基', 'kgi'] },
+    { code: '011', keywords: ['上海', 'scsb'] },
+    { code: '052', keywords: ['渣打', 'scb'] },
+    { code: '081', keywords: ['滙豐', '匯豐', 'hsbc'] },
+    { code: '021', keywords: ['花旗', 'citi'] },
+    { code: '826', keywords: ['樂天', 'rakuten'] },
+    { code: '823', keywords: ['將來', 'next'] },
+    { code: '824', keywords: ['連線', 'line'] },
+    { code: '700', keywords: ['中華郵政', '郵政', '郵局'] },
+    { code: '005', keywords: ['土地銀行', '土地', '土銀'] },
+    { code: '050', keywords: ['台灣中小企業', '台灣企銀', '台企銀', '中小企銀'] },
+    { code: '048', keywords: ['王道', 'o-bank'] },
+    { code: '108', keywords: ['陽信'] },
+    { code: '016', keywords: ['高雄銀行', '高雄'] },
+    { code: '053', keywords: ['台中銀行', '台中'] },
+    { code: '004', keywords: ['台灣銀行', '台銀'] },
+];
+
+/**
+ * 將銀行名稱或簡稱對應為 3 碼銀行代碼；若輸入已以 3 碼數字開頭則直接回傳該代碼。
+ */
+export function findBankCodeByName(name) {
+    const raw = String(name || '').trim();
+    if (!raw) return '';
+    const leading = raw.match(/^(\d{3})(?!\d)/);
+    if (leading) return leading[1];
+    const normalized = raw.replace(/臺/g, '台').toLowerCase();
+    for (const rule of BANK_NAME_KEYWORD_RULES) {
+        for (const kw of rule.keywords) {
+            const normKw = kw.replace(/臺/g, '台').toLowerCase();
+            if (normalized.includes(normKw)) return rule.code;
+        }
+    }
+    return '';
+}
+
+/**
+ * 僅保留數字並回傳末 5 碼；不足 5 碼回傳空字串。
+ */
+export function normalizeLast5(acc) {
+    const digits = String(acc || '').replace(/\D+/g, '');
+    if (digits.length < 5) return '';
+    return digits.slice(-5);
+}
+
+/**
+ * 產生精簡的信用卡繳費／補款轉帳備註（<= 19 字元且過濾保留字元）。
+ */
+export function buildBillPayMemo(billName, dateStr = '', count = 1) {
+    let monthPrefix = '';
+    const dm = String(dateStr || '').trim().match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (dm) {
+        const y = Number(dm[1]);
+        const mo = Number(dm[2]);
+        const d = Number(dm[3]);
+        const dt = new Date(y, mo - 1, d);
+        if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d) {
+            monthPrefix = `${mo}月`;
+        }
+    }
+
+    let shortName = String(billName || '').trim();
+    shortName = shortName
+        .replace(/台北富邦/g, '富邦')
+        .replace(/中國信託/g, '中信')
+        .replace(/國泰世華/g, '國泰')
+        .replace(/臺灣新光|台灣新光/g, '新光')
+        .replace(/國際商業銀行|商業銀行|商銀|銀行|信用卡|帳單/g, '')
+        .replace(/\s+/g, '')
+        .trim();
+
+    const n = Number(count) || 1;
+    const rawMemo = n > 1
+        ? `${monthPrefix}${shortName ? `${shortName}等` : ''}卡費${n}筆`
+        : `${monthPrefix}${shortName}卡費`;
+    return sanitizeMemo(rawMemo);
+}
+
+function getAccountLinkedBankCodes(acc) {
+    const list = [];
+    if (Array.isArray(acc?.linkedBanks)) {
+        for (const b of acc.linkedBanks) {
+            const code = findBankCodeByName(b);
+            if (code) list.push(code);
+        }
+    }
+    if (acc?.linkedBank) {
+        const code = findBankCodeByName(acc.linkedBank);
+        if (code) list.push(code);
+    }
+    return list;
+}
+
+/**
+ * 依優先順序替單筆信用卡帳單配對最合適的常用台灣Pay帳號。
+ *   priority 1：明確綁定此銀行（linkedBanks / linkedBank）
+ *   priority 2：轉帳帳號末五碼與卡片 autopayFrom 相符
+ *   priority 3：同銀行轉帳帳號
+ *   priority 4：同銀行繳費帳號
+ */
+export function matchAccountsForBill({ bill, cards = [], savedAccounts = [] } = {}) {
+    const billBankCode = findBankCodeByName(bill?.name || '');
+
+    // 收集關聯卡片的扣款戶末五碼（指定 cardId + 同銀行卡片）
+    const autopaySet = new Set();
+    const allCards = Array.isArray(cards) ? cards : [];
+    const matchedCards = allCards.filter((c) => {
+        if (!c) return false;
+        if (bill?.cardId && c.id === bill.cardId) return true;
+        if (billBankCode && findBankCodeByName(c.name) === billBankCode) return true;
+        return false;
+    });
+    for (const c of matchedCards) {
+        const l5 = normalizeLast5(c.autopayFrom);
+        if (l5) autopaySet.add(l5);
+    }
+    const autopayLast5List = Array.from(autopaySet);
+
+    const accounts = Array.isArray(savedAccounts) ? savedAccounts : [];
+    const matchedByIdx = new Map();
+    const recordMatch = (idx, account, priority, matchReason) => {
+        if (matchedByIdx.has(idx)) return;
+        matchedByIdx.set(idx, { idx, account, priority, matchReason });
+    };
+
+    if (billBankCode) {
+        accounts.forEach((acc, idx) => {
+            if (!acc) return;
+            const linkedCodes = getAccountLinkedBankCodes(acc);
+            if (linkedCodes.includes(billBankCode)) {
+                recordMatch(idx, acc, 1, '已綁定此銀行');
+            }
+        });
+    }
+
+    if (autopayLast5List.length > 0) {
+        accounts.forEach((acc, idx) => {
+            if (!acc || acc.type !== 'transfer') return;
+            const accLast5 = normalizeLast5(acc.account);
+            if (accLast5 && autopaySet.has(accLast5)) {
+                recordMatch(idx, acc, 2, '扣款戶末五碼相符');
+            }
+        });
+    }
+
+    if (billBankCode) {
+        accounts.forEach((acc, idx) => {
+            if (!acc || acc.type !== 'transfer') return;
+            if (String(acc.bankCode || '').trim() === billBankCode) {
+                recordMatch(idx, acc, 3, '同銀行轉帳帳戶');
+            }
+        });
+        accounts.forEach((acc, idx) => {
+            if (!acc || acc.type !== 'fee') return;
+            if (String(acc.bankCode || '').trim() === billBankCode) {
+                recordMatch(idx, acc, 4, '同銀行繳費帳號');
+            }
+        });
+    }
+
+    const matches = Array.from(matchedByIdx.values())
+        .sort((a, b) => (a.priority - b.priority) || (a.idx - b.idx))
+        .map(({ account, priority, matchReason }) => ({ account, priority, matchReason }));
+
+    return { billBankCode, autopayLast5List, matches };
+}
+
+function isValidIsoDate(dateStr) {
+    const m = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return false;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const dt = new Date(y, mo - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+}
+
+/**
+ * 將待繳信用卡帳單依自動扣款轉帳帳戶分組加總。
+ * 僅納入 status === 'unpaid' 且四捨五入金額 > 0 的帳單。
+ */
+export function groupUnpaidBillsByAutopay({ unpaidBills = [], cards = [], savedAccounts = [] } = {}) {
+    const groupsMap = new Map();
+    const bills = Array.isArray(unpaidBills) ? unpaidBills : [];
+
+    for (const bill of bills) {
+        if (!bill || bill.status !== 'unpaid') continue;
+        const amt = Math.round(Number(bill.amount));
+        if (!Number.isFinite(amt) || amt <= 0) continue;
+
+        const { billBankCode, autopayLast5List, matches } = matchAccountsForBill({
+            bill,
+            cards,
+            savedAccounts,
+        });
+        const transferMatch = matches.find((m) => m.account && m.account.type === 'transfer' && m.priority <= 3);
+
+        let groupKey = '';
+        let account = null;
+        let autopayLast5 = autopayLast5List[0] || '';
+        let bankCode = billBankCode;
+        let label = '';
+
+        if (transferMatch) {
+            account = transferMatch.account;
+            groupKey = `acc:${account.id}`;
+            bankCode = String(account.bankCode || billBankCode || '').trim();
+            autopayLast5 = autopayLast5 || normalizeLast5(account.account);
+            label = account.label || findBankName(bankCode) || bill.name || bankCode;
+        } else if (autopayLast5List.length > 0) {
+            autopayLast5 = autopayLast5List[0];
+            groupKey = `autopay:${autopayLast5}`;
+            label = billBankCode ? `${findBankName(billBankCode) || bill.name} 扣款戶` : `扣款戶 (${autopayLast5})`;
+        } else {
+            continue;
+        }
+
+        if (!groupsMap.has(groupKey)) {
+            groupsMap.set(groupKey, {
+                groupKey,
+                account,
+                autopayLast5,
+                bankCode,
+                bankName: findBankName(bankCode),
+                label,
+                bills: [],
+                totalAmount: 0,
+                earliestDueDate: '',
+            });
+        }
+
+        const g = groupsMap.get(groupKey);
+        g.bills.push(bill);
+        g.totalAmount += amt;
+        if (isValidIsoDate(bill.date)) {
+            if (!g.earliestDueDate || bill.date < g.earliestDueDate) {
+                g.earliestDueDate = bill.date;
+            }
+        }
+    }
+
+    const result = Array.from(groupsMap.values()).map((g) => ({
+        ...g,
+        defaultMemo: buildBillPayMemo(g.bills[0]?.name || g.label, g.earliestDueDate, g.bills.length),
+    }));
+
+    result.sort((a, b) => {
+        if (!a.earliestDueDate && !b.earliestDueDate) return 0;
+        if (!a.earliestDueDate) return 1;
+        if (!b.earliestDueDate) return -1;
+        return a.earliestDueDate.localeCompare(b.earliestDueDate);
+    });
+
+    return result;
+}
+
+const HASH_PAY_ALLOWED_KEYS = ['mode', 'bankCode', 'bankName', 'amount', 'memo', 'autopayLast5', 'label'];
+
+/**
+ * 建立 #pay=... 深度連結 hash（白名單過濾，絕不包含帳號、銷帳編號或卡號）。
+ */
+export function buildHashPayParams(params = {}) {
+    const sp = new URLSearchParams();
+    for (const key of HASH_PAY_ALLOWED_KEYS) {
+        let val = params?.[key];
+        if (val === undefined || val === null) continue;
+        val = String(val).trim();
+        if (!val) continue;
+        if (key === 'mode' && val !== 'transfer' && val !== 'fee') continue;
+        if (key === 'memo') val = sanitizeMemo(val);
+        sp.set(key, val);
+    }
+    const qs = sp.toString();
+    return qs ? `#pay=${qs}` : '';
+}
+
+/**
+ * 解析 #pay=... 深度連結 hash；若非 #pay= 開頭回傳 null。
+ */
+export function parseHashPayParams(hashStr) {
+    const raw = String(hashStr || '');
+    if (!raw.startsWith('#pay=')) return null;
+    const qs = raw.slice('#pay='.length);
+    const sp = new URLSearchParams(qs);
+    const out = {};
+    for (const key of HASH_PAY_ALLOWED_KEYS) {
+        const val = sp.get(key);
+        if (val !== null && val !== '') {
+            out[key] = val;
+        }
+    }
+    if (out.mode && out.mode !== 'transfer' && out.mode !== 'fee') {
+        delete out.mode;
+    }
+    return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * 以 id 合併本機與雲端清單，保留 updatedAt 較新者。
+ */
+export function mergeTwpayItemsById(localList, cloudList) {
+    const map = new Map();
+    for (const item of [...(cloudList || []), ...(localList || [])]) {
+        if (!item || !item.id) continue;
+        const prev = map.get(item.id);
+        if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+            map.set(item.id, item);
+        }
+    }
+    return Array.from(map.values());
+}

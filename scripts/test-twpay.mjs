@@ -8,7 +8,10 @@ import assert from 'node:assert/strict';
 import {
     TAIWAN_BANKS,
     BUILTIN_FEE_TEMPLATES,
+    CREDIT_CARD_BANK_OPTIONS,
     findBankName,
+    findBankCodeByName,
+    normalizeLast5,
     padAccount16,
     formatAccountDisplay,
     convertRocIdToDigits,
@@ -18,6 +21,12 @@ import {
     parseTwqrPayload,
     buildCvsBarcodes,
     parseLegacyAccountsTxt,
+    buildBillPayMemo,
+    matchAccountsForBill,
+    groupUnpaidBillsByAutopay,
+    buildHashPayParams,
+    parseHashPayParams,
+    mergeTwpayItemsById,
 } from '../js/utils/twpay.js';
 
 let passed = 0;
@@ -271,6 +280,158 @@ test('parseLegacyAccountsTxt 解析 _*_ 多行並區分轉帳與繳費', () => {
     assert.equal(items[1].type, 'fee');
     assert.equal(items[1].templateId, 'builtin-006A');
     assert.equal(items[1].feeCode, '006A');
+});
+
+// --- 信用卡帳單 ↔ 台灣Pay 雙向打通純函式 ---
+test('findBankCodeByName 涵蓋主要信用卡銀行且避免臺灣前綴誤判成 004', () => {
+    assert.ok(CREDIT_CARD_BANK_OPTIONS.length >= 25);
+    assert.equal(findBankCodeByName('台北富邦'), '012');
+    assert.equal(findBankCodeByName('富邦信用卡'), '012');
+    assert.equal(findBankCodeByName('玉山銀行'), '808');
+    assert.equal(findBankCodeByName('中國信託'), '822');
+    assert.equal(findBankCodeByName('中信信用卡'), '822');
+    assert.equal(findBankCodeByName('台新銀行'), '812');
+    assert.equal(findBankCodeByName('星展信用卡'), '810');
+    assert.equal(findBankCodeByName('國泰世華'), '013');
+    assert.equal(findBankCodeByName('彰化銀行'), '009');
+    assert.equal(findBankCodeByName('彰銀信用卡'), '009');
+    assert.equal(findBankCodeByName('808 玉山商業銀行'), '808');
+    // 關鍵邊界：含「臺灣／台灣」前綴的銀行絕不可誤判為 004 臺灣銀行
+    assert.equal(findBankCodeByName('臺灣新光商業銀行'), '103');
+    assert.notEqual(findBankCodeByName('臺灣新光商業銀行'), '004');
+    assert.equal(findBankCodeByName('台灣土地銀行'), '005');
+    assert.equal(findBankCodeByName('台灣中小企業銀行'), '050');
+    assert.equal(findBankCodeByName('台灣銀行'), '004');
+    assert.equal(findBankCodeByName('未知銀行'), '');
+});
+
+test('normalizeLast5 只保留數字並取末五碼', () => {
+    assert.equal(normalizeLast5('0000-1234-5678-9012'), '89012');
+    assert.equal(normalizeLast5('12345'), '12345');
+    assert.equal(normalizeLast5('1234'), '');
+    assert.equal(normalizeLast5(''), '');
+});
+
+test('buildBillPayMemo 支援單筆、多筆、無效日期與長度/保留字元防護', () => {
+    assert.equal(buildBillPayMemo('台北富邦信用卡', '2026-12-25', 1), '12月富邦卡費');
+    assert.equal(buildBillPayMemo('國泰世華', '2026/01/08', 3), '1月國泰等卡費3筆');
+    assert.equal(buildBillPayMemo('玉山銀行', '未知日期', 1), '玉山卡費');
+    const longMemo = buildBillPayMemo('超長銀行名稱&測試=問號?井號#ABCDEFGHIJK', '2026-12-01', 1);
+    assert.ok(longMemo.length <= 19);
+    assert.ok(!/[&=?#]/.test(longMemo));
+});
+
+test('matchAccountsForBill 嚴格遵守 4 層優先序與跨行末五碼配對', () => {
+    const savedAccounts = [
+        { id: 'fee-808', type: 'fee', bankCode: '808', account: '999900001111' },
+        { id: 'tr-808', type: 'transfer', bankCode: '808', account: '0000111122223333' },
+        { id: 'tr-009-last5', type: 'transfer', bankCode: '009', account: '0000999988854321' },
+        { id: 'tr-822-bound', type: 'transfer', bankCode: '822', account: '0000777766611111', linkedBanks: ['808'] },
+    ];
+    const cards = [{ id: 'c1', name: '玉山銀行', autopayFrom: '54321' }];
+    const bill = { id: 'b1', name: '玉山信用卡', amount: 1200, date: '2026-12-28', cardId: 'c1', status: 'unpaid' };
+    const info = matchAccountsForBill({ bill, cards, savedAccounts });
+    assert.equal(info.billBankCode, '808');
+    assert.deepEqual(info.autopayLast5List, ['54321']);
+    assert.deepEqual(
+        info.matches.map((m) => [m.account.id, m.priority]),
+        [
+            ['tr-822-bound', 1],
+            ['tr-009-last5', 2],
+            ['tr-808', 3],
+            ['fee-808', 4],
+        ]
+    );
+
+    // 無匹配時仍回傳 billBankCode
+    const unmatched = matchAccountsForBill({
+        bill: { id: 'b2', name: '星展信用卡', amount: 500, status: 'unpaid' },
+        cards: [],
+        savedAccounts,
+    });
+    assert.equal(unmatched.billBankCode, '810');
+    assert.equal(unmatched.matches.length, 0);
+});
+
+test('groupUnpaidBillsByAutopay 合併同扣款戶、拆組不同戶、排除 0 元與已繳', () => {
+    const cards = [
+        { id: 'c1', name: '台北富邦', autopayFrom: '11111' },
+        { id: 'c2', name: '國泰世華', autopayFrom: '11111' },
+        { id: 'c3', name: '玉山銀行', autopayFrom: '22222' },
+        { id: 'c4', name: '台新銀行', autopayFrom: '33333' },
+    ];
+    const savedAccounts = [
+        { id: 'acc-1', type: 'transfer', bankCode: '012', account: '0000000000011111', label: '富邦共用扣款戶' },
+        { id: 'acc-2', type: 'transfer', bankCode: '808', account: '0000000000022222', label: '玉山扣款戶' },
+    ];
+    const unpaidBills = [
+        { id: 'b1', name: '富邦信用卡', amount: 1000, date: '2026-12-20', status: 'unpaid' },
+        { id: 'b2', name: '國泰信用卡', amount: 2500, date: '2026-12-15', status: 'unpaid' },
+        { id: 'b3', name: '玉山信用卡', amount: 800, date: '2026-12-10', status: 'unpaid' },
+        { id: 'b4', name: '台新信用卡', amount: 600, date: '2026-12-25', status: 'unpaid' },
+        { id: 'b5', name: '富邦信用卡', amount: 0, date: '2026-12-01', status: 'unpaid' },
+        { id: 'b6', name: '玉山信用卡', amount: 9999, date: '2026-12-02', status: 'paid' },
+    ];
+    const groups = groupUnpaidBillsByAutopay({ unpaidBills, cards, savedAccounts });
+    assert.equal(groups.length, 3);
+    // 依最早到期日排序：acc-2 (12-10) -> acc-1 (12-15) -> autopay:33333 (12-25)
+    assert.equal(groups[0].groupKey, 'acc:acc-2');
+    assert.equal(groups[0].totalAmount, 800);
+    assert.equal(groups[1].groupKey, 'acc:acc-1');
+    assert.equal(groups[1].bills.length, 2);
+    assert.equal(groups[1].totalAmount, 3500);
+    assert.equal(groups[1].earliestDueDate, '2026-12-15');
+    assert.equal(groups[1].defaultMemo, '12月富邦等卡費2筆');
+    assert.equal(groups[2].groupKey, 'autopay:33333');
+    assert.equal(groups[2].account, null);
+    assert.equal(groups[2].totalAmount, 600);
+});
+
+test('buildHashPayParams 與 parseHashPayParams 白名單過濾絕不帶入帳號', () => {
+    const hash = buildHashPayParams({
+        mode: 'transfer',
+        bankCode: '808',
+        bankName: '玉山銀行',
+        amount: 1200,
+        memo: '12月玉山卡費',
+        autopayLast5: '54321',
+        label: '玉山扣款戶',
+        account: '0000111122223333',
+        accountNo: '9999888877776666',
+        cardNumber: '4000111122223333',
+    });
+    assert.ok(hash.startsWith('#pay='));
+    assert.ok(!hash.includes('0000111122223333'));
+    assert.ok(!hash.includes('9999888877776666'));
+    assert.ok(!hash.includes('4000111122223333'));
+
+    const parsed = parseHashPayParams(hash);
+    assert.equal(parsed.mode, 'transfer');
+    assert.equal(parsed.bankCode, '808');
+    assert.equal(parsed.amount, '1200');
+    assert.equal(parsed.autopayLast5, '54321');
+    assert.equal(parsed.account, undefined);
+    assert.equal(parsed.accountNo, undefined);
+    assert.equal(parseHashPayParams('#other=123'), null);
+    assert.equal(parseHashPayParams(''), null);
+});
+
+test('mergeTwpayItemsById 保留 updatedAt 較新者並合併不重複項', () => {
+    const merged = mergeTwpayItemsById(
+        [
+            { id: 'a', label: 'local-old', updatedAt: 10 },
+            { id: 'b', label: 'local-only', updatedAt: 20 },
+        ],
+        [
+            { id: 'a', label: 'cloud-new', updatedAt: 30 },
+            { id: 'c', label: 'cloud-only', updatedAt: 5 },
+        ]
+    );
+    const byId = new Map(merged.map((x) => [x.id, x]));
+    assert.equal(byId.size, 3);
+    assert.equal(byId.get('a').label, 'cloud-new');
+    assert.equal(byId.get('b').label, 'local-only');
+    assert.equal(byId.get('c').label, 'cloud-only');
 });
 
 console.log(`\n🎉 twpay 測試全數通過（${passed} 項）`);

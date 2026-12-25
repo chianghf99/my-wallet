@@ -11,7 +11,7 @@
 
 const KILL_SWITCH = false;
 
-const VERSION = 'v6';   // v6：卡片管家與台灣Pay 雙向整合
+const VERSION = 'v7';   // v7：台灣Pay 快捷卡直接刪除與跨裝置刪除墓碑機制
 const SHELL_CACHE = `mywallet-shell-${VERSION}`;
 const CDN_CACHE = `mywallet-cdn-${VERSION}`;
 

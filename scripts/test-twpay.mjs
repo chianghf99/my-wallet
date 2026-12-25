@@ -27,6 +27,9 @@ import {
     buildHashPayParams,
     parseHashPayParams,
     mergeTwpayItemsById,
+    TWPAY_TOMBSTONE_MAX_AGE_MS,
+    mergeDeletedTombstones,
+    mergeTwpayWithTombstones,
 } from '../js/utils/twpay.js';
 
 let passed = 0;
@@ -432,6 +435,55 @@ test('mergeTwpayItemsById 保留 updatedAt 較新者並合併不重複項', () =
     assert.equal(byId.get('a').label, 'cloud-new');
     assert.equal(byId.get('b').label, 'local-only');
     assert.equal(byId.get('c').label, 'cloud-only');
+});
+
+test('mergeDeletedTombstones 合併取較大時間戳並清理過期項目', () => {
+    const now = 1_800_000_000_000;
+    const expired = now - TWPAY_TOMBSTONE_MAX_AGE_MS - 1;
+    const fresh1 = now - 1000;
+    const fresh2 = now - 500;
+    const merged = mergeDeletedTombstones(
+        { keep: fresh1, old: expired, bad: -5, nan: 'nope' },
+        { keep: fresh2, cloudOnly: fresh1 },
+        { now }
+    );
+    assert.deepEqual(merged, { keep: fresh2, cloudOnly: fresh1 });
+});
+
+test('mergeTwpayWithTombstones 防止跨裝置刪除復活並支援較新重建覆寫', () => {
+    const now = 1_800_000_000_000;
+    const res = mergeTwpayWithTombstones({
+        localItems: [
+            { id: 'del-by-cloud', label: 'stale-local', updatedAt: now - 5000 },
+            { id: 'recreated', label: 'new-local', updatedAt: now - 100 },
+            { id: 'alive', label: 'ok', updatedAt: now - 3000 },
+        ],
+        cloudItems: [
+            { id: 'del-by-local', label: 'stale-cloud', updatedAt: now - 5000 },
+            { id: 'recreated', label: 'old-cloud', updatedAt: now - 4000 },
+        ],
+        localDeleted: { 'del-by-local': now - 2000 },
+        cloudDeleted: { 'del-by-cloud': now - 2000, recreated: now - 1000 },
+        now,
+    });
+    assert.deepEqual(
+        res.items.map((x) => x.id).sort(),
+        ['alive', 'recreated']
+    );
+    assert.equal(res.items.find((x) => x.id === 'recreated').label, 'new-local');
+    // recreated 已用較新 updatedAt 重建，舊墓碑應清除；其他兩筆仍保留
+    assert.equal(res.deletedIds.recreated, undefined);
+    assert.equal(res.deletedIds['del-by-local'], now - 2000);
+    assert.equal(res.deletedIds['del-by-cloud'], now - 2000);
+
+    // 向下相容：無 deletedIds 時正常合併
+    const compat = mergeTwpayWithTombstones({
+        localItems: [{ id: 'x', updatedAt: 1 }],
+        cloudItems: [{ id: 'y', updatedAt: 2 }],
+        now,
+    });
+    assert.deepEqual(compat.items.map((x) => x.id).sort(), ['x', 'y']);
+    assert.deepEqual(compat.deletedIds, {});
 });
 
 console.log(`\n🎉 twpay 測試全數通過（${passed} 項）`);

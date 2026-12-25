@@ -1425,6 +1425,9 @@ createApp({
         ];
 
         const changelog = [
+            { version: 'v5.23.1', date: '2026-12-25', items: [
+                '修正：讀取台灣Pay 本機與雲端常用帳號／自訂模板時，同步套用 deletedIds 刪除墓碑過濾（維持純唯讀），避免已在其他裝置刪除的帳號殘留於卡片管家。'
+            ] },
             { version: 'v5.23.0', date: '2026-12-25', items: [
                 '新增：與「台灣Pay 收付產生器」雙向打通。待繳帳單卡片操作列新增「台灣Pay」按鈕，原地彈出 TWQR 02 轉帳／03 繳費 QR Code，掃碼自動帶入金額與備註，亦支援存 QR 圖供手機網銀相簿掃碼與「完成並標記已繳」。',
                 '新增：Dashboard「待補扣款帳戶總覽（台灣Pay 轉帳）」區塊。自動依自動扣款戶／綁定銀行將多筆待繳帳單合併加總，特別適配薪轉戶（如彰銀）一次轉補多張信用卡扣款帳戶。',
@@ -3794,6 +3797,7 @@ createApp({
         // --- 台灣Pay 雙向整合（純唯讀 twpay/data，絕不覆寫） ---
         const TWPAY_ACCOUNTS_KEY = 'mywallet_twpay_accounts_v1';
         const TWPAY_TEMPLATES_KEY = 'mywallet_twpay_templates_v1';
+        const TWPAY_DELETED_KEY = 'mywallet_twpay_deleted_v1';
         const twpayMod = ref(null);
         const twpayAccounts = ref([]);
         const twpayTemplates = ref([]);
@@ -3826,6 +3830,17 @@ createApp({
             }
         };
 
+        const safeLoadTwpayObj = (key) => {
+            try {
+                const raw = localStorage.getItem(key);
+                if (!raw) return {};
+                const parsed = JSON.parse(raw);
+                return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+            } catch {
+                return {};
+            }
+        };
+
         const ensureTwpayLoaded = async () => {
             if (twpayMod.value) return twpayMod.value;
             try {
@@ -3839,8 +3854,26 @@ createApp({
         };
 
         const loadLocalTwpay = () => {
-            twpayAccounts.value = safeLoadTwpayList(TWPAY_ACCOUNTS_KEY);
-            twpayTemplates.value = safeLoadTwpayList(TWPAY_TEMPLATES_KEY);
+            const localAcc = safeLoadTwpayList(TWPAY_ACCOUNTS_KEY);
+            const localTpl = safeLoadTwpayList(TWPAY_TEMPLATES_KEY);
+            const localDeleted = safeLoadTwpayObj(TWPAY_DELETED_KEY);
+            if (twpayMod.value?.mergeTwpayWithTombstones) {
+                twpayAccounts.value = twpayMod.value.mergeTwpayWithTombstones({
+                    localItems: localAcc,
+                    cloudItems: [],
+                    localDeleted,
+                    cloudDeleted: {},
+                }).items;
+                twpayTemplates.value = twpayMod.value.mergeTwpayWithTombstones({
+                    localItems: localTpl,
+                    cloudItems: [],
+                    localDeleted,
+                    cloudDeleted: {},
+                }).items;
+            } else {
+                twpayAccounts.value = localAcc;
+                twpayTemplates.value = localTpl;
+            }
         };
 
         const loadCloudTwpay = async (uid) => {
@@ -3851,9 +3884,21 @@ createApp({
                 const d = snap.data() || {};
                 const localAcc = safeLoadTwpayList(TWPAY_ACCOUNTS_KEY);
                 const localTpl = safeLoadTwpayList(TWPAY_TEMPLATES_KEY);
-                if (twpayMod.value) {
-                    twpayAccounts.value = twpayMod.value.mergeTwpayItemsById(localAcc, d.accounts || []);
-                    twpayTemplates.value = twpayMod.value.mergeTwpayItemsById(localTpl, d.customTemplates || []);
+                const localDeleted = safeLoadTwpayObj(TWPAY_DELETED_KEY);
+                const cloudDeleted = d.deletedIds && typeof d.deletedIds === 'object' ? d.deletedIds : {};
+                if (twpayMod.value?.mergeTwpayWithTombstones) {
+                    twpayAccounts.value = twpayMod.value.mergeTwpayWithTombstones({
+                        localItems: localAcc,
+                        cloudItems: d.accounts || [],
+                        localDeleted,
+                        cloudDeleted,
+                    }).items;
+                    twpayTemplates.value = twpayMod.value.mergeTwpayWithTombstones({
+                        localItems: localTpl,
+                        cloudItems: d.customTemplates || [],
+                        localDeleted,
+                        cloudDeleted,
+                    }).items;
                 } else {
                     twpayAccounts.value = Array.isArray(d.accounts) ? d.accounts : localAcc;
                     twpayTemplates.value = Array.isArray(d.customTemplates) ? d.customTemplates : localTpl;
@@ -3869,7 +3914,7 @@ createApp({
         };
 
         const handleTwpayStorageEvent = (e) => {
-            if (!e.key || e.key === TWPAY_ACCOUNTS_KEY || e.key === TWPAY_TEMPLATES_KEY) {
+            if (!e.key || e.key === TWPAY_ACCOUNTS_KEY || e.key === TWPAY_TEMPLATES_KEY || e.key === TWPAY_DELETED_KEY) {
                 loadLocalTwpay();
             }
         };

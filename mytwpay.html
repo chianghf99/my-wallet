@@ -277,17 +277,27 @@
                 尚無符合條件的常用帳號 —— 填寫下方表單後按「存為常用帳號」，下次點一下就能秒開收款 QR。
             </div>
             <div v-else class="flex gap-2.5 overflow-x-auto pb-1">
-                <button v-for="acc in filteredAccounts" :key="acc.id" @click="applyAccount(acc)"
-                        class="shrink-0 text-left px-3.5 py-2.5 rounded-xl border transition-all min-w-[160px] max-w-[230px]"
-                        :class="selectedAccountId === acc.id
-                            ? 'bg-emerald-500/10 border-emerald-500/60 shadow-sm'
-                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-700/80 hover:border-emerald-400/60'">
-                    <div class="flex items-center justify-between gap-2 mb-1">
-                        <span class="text-xs font-extrabold truncate">{{ acc.label || acc.memo || acc.bankCode }}</span>
+                <div v-for="acc in filteredAccounts" :key="acc.id"
+                     role="button" tabindex="0"
+                     @click="applyAccount(acc)"
+                     @keydown.enter.prevent="applyAccount(acc)"
+                     @keydown.space.prevent="applyAccount(acc)"
+                     class="group shrink-0 text-left px-3.5 py-2.5 rounded-xl border transition-all min-w-[165px] max-w-[235px] cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                     :class="selectedAccountId === acc.id
+                         ? 'bg-emerald-500/10 border-emerald-500/60 shadow-sm'
+                         : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-700/80 hover:border-emerald-400/60'">
+                    <div class="flex items-center justify-between gap-1.5 mb-1">
+                        <span class="text-xs font-extrabold truncate flex-1">{{ acc.label || acc.memo || acc.bankCode }}</span>
                         <span class="text-[10px] font-black px-1.5 py-0.5 rounded shrink-0"
                               :class="acc.type === 'fee' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'">
                             {{ acc.type === 'fee' ? '繳' : '轉' }}
                         </span>
+                        <button type="button"
+                                @click.stop="deleteAccountById(acc.id)"
+                                class="w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-500 hover:bg-rose-500/15 sm:opacity-50 sm:group-hover:opacity-100 transition-all shrink-0"
+                                title="刪除此快捷" aria-label="刪除此快捷">
+                            <i class="fas fa-times text-[10px]"></i>
+                        </button>
                     </div>
                     <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
                         {{ acc.bankCode }} · {{ shortMask(acc.account) }}
@@ -295,7 +305,7 @@
                     <div v-if="acc.amount" class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                         NT$ {{ formatMoney(acc.amount) }}
                     </div>
-                </button>
+                </div>
             </div>
         </section>
 
@@ -853,7 +863,7 @@
                                 <button @click="moveAccount(idx, -1)" :disabled="idx === 0" class="w-7 h-7 rounded-lg glass disabled:opacity-30 text-xs" title="上移"><i class="fas fa-arrow-up"></i></button>
                                 <button @click="moveAccount(idx, 1)" :disabled="idx === savedAccounts.length - 1" class="w-7 h-7 rounded-lg glass disabled:opacity-30 text-xs" title="下移"><i class="fas fa-arrow-down"></i></button>
                                 <button @click="applyAccount(acc); showManageModal = false" class="px-2.5 h-7 rounded-lg bg-emerald-500 text-white text-xs font-bold">載入</button>
-                                <button @click="deleteAccount(idx)" class="w-7 h-7 rounded-lg glass text-rose-500 text-xs" title="刪除"><i class="fas fa-trash"></i></button>
+                                <button @click="deleteAccountById(acc.id)" class="w-7 h-7 rounded-lg glass text-rose-500 text-xs" title="刪除"><i class="fas fa-trash"></i></button>
                             </div>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -957,6 +967,7 @@ import {
     matchAccountsForBill,
     parseHashPayParams,
     mergeTwpayItemsById,
+    mergeTwpayWithTombstones,
 } from './js/utils/twpay.js';
 import { db, auth } from './js/firebase-config.js';
 
@@ -964,9 +975,18 @@ const { createApp, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } 
 
 const STORAGE_ACCOUNTS_KEY = 'mywallet_twpay_accounts_v1';
 const STORAGE_TEMPLATES_KEY = 'mywallet_twpay_templates_v1';
+const STORAGE_DELETED_KEY = 'mywallet_twpay_deleted_v1';
 const STORAGE_THEME_KEY = 'mywallet_twpay_theme';
 
 const changelog = [
+    {
+        version: 'v1.1.1',
+        date: '2026-12-25',
+        items: [
+            '新增：常用帳號快捷卡片右上角加入直接刪除「×」按鈕（附確認防誤觸），免開「管理帳號」即可快速清理。',
+            '修正：新增跨裝置刪除防復活（deletedIds 墓碑機制，保留 180 天並同步至雲端與 JSON 備份），避免舊裝置重新同步時把已刪帳號或模板拉回。',
+        ],
+    },
     {
         version: 'v1.1.0',
         date: '2026-12-25',
@@ -997,6 +1017,17 @@ function safeLoadJson(key, fallback) {
         return Array.isArray(parsed) ? parsed : fallback;
     } catch {
         return fallback;
+    }
+}
+
+function safeLoadObject(key) {
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
     }
 }
 
@@ -1045,6 +1076,7 @@ createApp({
         const builtinTemplates = BUILTIN_FEE_TEMPLATES;
         const savedAccounts = ref(safeLoadJson(STORAGE_ACCOUNTS_KEY, []));
         const customTemplates = ref(safeLoadJson(STORAGE_TEMPLATES_KEY, []));
+        const deletedIds = ref(safeLoadObject(STORAGE_DELETED_KEY));
         const filterTags = ['全部', '信用卡扣款戶', '繳費管理費', '個人收款', '親友'];
         const activeTag = ref('全部');
         const selectedAccountId = ref('');
@@ -1192,6 +1224,7 @@ createApp({
                 await db.collection('users').doc(user.value.uid).collection('twpay').doc('data').set({
                     accounts: JSON.parse(JSON.stringify(savedAccounts.value)),
                     customTemplates: JSON.parse(JSON.stringify(customTemplates.value)),
+                    deletedIds: JSON.parse(JSON.stringify(deletedIds.value)),
                     updatedAt: Date.now(),
                 });
                 syncStatus.value = 'ok';
@@ -1204,6 +1237,7 @@ createApp({
         const persistState = (syncCloud = true) => {
             localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(savedAccounts.value));
             localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(customTemplates.value));
+            localStorage.setItem(STORAGE_DELETED_KEY, JSON.stringify(deletedIds.value));
             if (syncCloud && user.value) pushCloud();
         };
 
@@ -1214,8 +1248,34 @@ createApp({
                 const snap = await docRef.get();
                 if (snap.exists) {
                     const data = snap.data() || {};
-                    savedAccounts.value = mergeTwpayItemsById(savedAccounts.value, data.accounts || []);
-                    customTemplates.value = mergeTwpayItemsById(customTemplates.value, data.customTemplates || []);
+                    const cloudDeleted = data.deletedIds && typeof data.deletedIds === 'object' ? data.deletedIds : {};
+                    const accMerged = mergeTwpayWithTombstones({
+                        localItems: savedAccounts.value,
+                        cloudItems: data.accounts || [],
+                        localDeleted: deletedIds.value,
+                        cloudDeleted,
+                    });
+                    const tplMerged = mergeTwpayWithTombstones({
+                        localItems: customTemplates.value,
+                        cloudItems: data.customTemplates || [],
+                        localDeleted: deletedIds.value,
+                        cloudDeleted,
+                    });
+                    const nextDeleted = { ...accMerged.deletedIds };
+                    for (const [id, ts] of Object.entries(tplMerged.deletedIds)) {
+                        if (!nextDeleted[id] || ts > nextDeleted[id]) {
+                            nextDeleted[id] = ts;
+                        }
+                    }
+                    // 若某 id 仍在帳號或模板任一邊以更晚 updatedAt 存活，則不要保留舊墓碑
+                    for (const item of [...accMerged.items, ...tplMerged.items]) {
+                        if (nextDeleted[item.id] !== undefined && (Number(item.updatedAt) || 0) > nextDeleted[item.id]) {
+                            delete nextDeleted[item.id];
+                        }
+                    }
+                    savedAccounts.value = accMerged.items;
+                    customTemplates.value = tplMerged.items;
+                    deletedIds.value = nextDeleted;
                 }
                 persistState(true);
                 syncStatus.value = 'ok';
@@ -1824,16 +1884,36 @@ createApp({
             persistState();
         };
 
-        const deleteAccount = (idx) => {
-            if (!confirm('確定刪除此常用帳號？')) return;
+        const deleteAccountById = (id) => {
+            const idx = savedAccounts.value.findIndex((a) => a && a.id === id);
+            if (idx === -1) return;
+            const target = savedAccounts.value[idx];
+            const name = target.label || target.memo || target.bankCode || '此帳號';
+            if (!confirm(`確定刪除常用帳號「${name}」？`)) return;
             savedAccounts.value.splice(idx, 1);
+            deletedIds.value = { ...deletedIds.value, [id]: Date.now() };
+            if (selectedAccountId.value === id) {
+                selectedAccountId.value = '';
+            }
             persistState();
+            showToast('已刪除常用帳號');
+        };
+
+        const deleteAccount = (idx) => {
+            const target = savedAccounts.value[idx];
+            if (target?.id) deleteAccountById(target.id);
         };
 
         const deleteTemplate = (idx) => {
+            const tpl = customTemplates.value[idx];
+            if (!tpl) return;
             if (!confirm('確定刪除此自訂繳費模板？')) return;
             customTemplates.value.splice(idx, 1);
+            if (tpl.id) {
+                deletedIds.value = { ...deletedIds.value, [tpl.id]: Date.now() };
+            }
             persistState();
+            showToast('已刪除自訂繳費模板');
         };
 
         const useCustomTemplate = (tpl) => {
@@ -1855,6 +1935,7 @@ createApp({
                 exportedAt: new Date().toISOString(),
                 accounts: savedAccounts.value,
                 customTemplates: customTemplates.value,
+                deletedIds: deletedIds.value,
             };
             const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
             const url = URL.createObjectURL(blob);
@@ -1877,12 +1958,20 @@ createApp({
                         const parsed = JSON.parse(text);
                         const incomingAcc = Array.isArray(parsed.accounts) ? parsed.accounts : [];
                         const incomingTpl = Array.isArray(parsed.customTemplates) ? parsed.customTemplates : [];
-                        savedAccounts.value = overwriteImport.value
-                            ? incomingAcc
-                            : mergeTwpayItemsById(savedAccounts.value, incomingAcc);
-                        customTemplates.value = overwriteImport.value
-                            ? incomingTpl
-                            : mergeTwpayItemsById(customTemplates.value, incomingTpl);
+                        if (overwriteImport.value) {
+                            deletedIds.value = {};
+                            savedAccounts.value = incomingAcc;
+                            customTemplates.value = incomingTpl;
+                        } else {
+                            // 明確匯入的項目移除舊墓碑，避免匯入後又被吞掉
+                            const nextDeleted = { ...deletedIds.value };
+                            for (const item of [...incomingAcc, ...incomingTpl]) {
+                                if (item?.id && item.id in nextDeleted) delete nextDeleted[item.id];
+                            }
+                            deletedIds.value = nextDeleted;
+                            savedAccounts.value = mergeTwpayItemsById(savedAccounts.value, incomingAcc);
+                            customTemplates.value = mergeTwpayItemsById(customTemplates.value, incomingTpl);
+                        }
                         persistState();
                         showToast(`匯入完成：帳號 ${incomingAcc.length} 筆、模板 ${incomingTpl.length} 筆`);
                     } else {
@@ -2248,7 +2337,7 @@ createApp({
             cardCanvas, rawQrCanvas,
             generateTransferQR, generateFeeQR, resetTransferForm, resetFeeForm,
             shareQrImage, downloadQrImage, copyQrImage, copyText,
-            saveCurrentAsAccount, applyAccount, moveAccount, deleteAccount,
+            saveCurrentAsAccount, applyAccount, moveAccount, deleteAccount, deleteAccountById,
             deleteTemplate, useCustomTemplate, persistState,
             qrFileInput, isDragOver, decodeTextInput, decodeError, decoded, draftMeta,
             cameraVideo, cameraActive, toggleCamera,

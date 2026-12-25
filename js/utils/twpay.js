@@ -1262,3 +1262,70 @@ export function mergeTwpayItemsById(localList, cloudList) {
     }
     return Array.from(map.values());
 }
+
+export const TWPAY_TOMBSTONE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
+
+/**
+ * 合併本機與雲端的刪除墓碑（{ [id]: deletedAtMs }），同 id 取較大時間戳，並自動清理過期／超量項目。
+ */
+export function mergeDeletedTombstones(
+    localDeleted = {},
+    cloudDeleted = {},
+    { now = Date.now(), maxAgeMs = TWPAY_TOMBSTONE_MAX_AGE_MS, maxEntries = 500 } = {}
+) {
+    const merged = new Map();
+    for (const src of [cloudDeleted, localDeleted]) {
+        if (!src || typeof src !== 'object') continue;
+        for (const [id, rawTs] of Object.entries(src)) {
+            if (!id) continue;
+            const ts = Number(rawTs);
+            if (!Number.isFinite(ts) || ts <= 0) continue;
+            if (maxAgeMs > 0 && now - ts > maxAgeMs) continue;
+            const prev = merged.get(id) || 0;
+            if (ts > prev) merged.set(id, ts);
+        }
+    }
+
+    let entries = Array.from(merged.entries());
+    if (Number.isFinite(maxEntries) && maxEntries > 0 && entries.length > maxEntries) {
+        entries.sort((a, b) => b[1] - a[1]);
+        entries = entries.slice(0, maxEntries);
+    }
+
+    const out = {};
+    for (const [id, ts] of entries) {
+        out[id] = ts;
+    }
+    return out;
+}
+
+/**
+ * 結合刪除墓碑（tombstone）合併本機與雲端清單，防止跨裝置刪除後復活。
+ * 若項目 updatedAt 嚴格晚於 deletedAt，視為重新建立／明確匯入，保留該項目並清除舊墓碑。
+ */
+export function mergeTwpayWithTombstones({
+    localItems = [],
+    cloudItems = [],
+    localDeleted = {},
+    cloudDeleted = {},
+    now = Date.now(),
+    maxAgeMs = TWPAY_TOMBSTONE_MAX_AGE_MS,
+} = {}) {
+    const deletedIds = mergeDeletedTombstones(localDeleted, cloudDeleted, { now, maxAgeMs });
+    const mergedItems = mergeTwpayItemsById(localItems, cloudItems);
+    const items = [];
+
+    for (const item of mergedItems) {
+        const delTs = deletedIds[item.id];
+        const updatedAt = Number(item.updatedAt) || 0;
+        if (delTs !== undefined) {
+            if (delTs >= updatedAt) {
+                continue;
+            }
+            delete deletedIds[item.id];
+        }
+        items.push(item);
+    }
+
+    return { items, deletedIds };
+}
